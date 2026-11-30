@@ -73,6 +73,25 @@ The future score ranks firms by how strong their technology is likely to be tomo
 - **Families (713).** The future score correlates 0.13 with forward citations, 0.10 with grant and 0.42 with new offices. Top-10% lift: 1.28 and 5.2. It does **not** beat the best single baseline: CPC groups on citations (difference [−0.04, −0.01]); backward citations on new offices (ns) and grant (0.29; difference [−0.28, −0.11]). Backward citations was not yet an ingredient, so it has been added.
 - **Firms (51 firm-years).** Momentum correlated **−0.39** with the firm's later filings, while volume correlated +0.54. Firms with a burst of filings, mostly small newcomers at the cap, file less afterwards: regression to the mean. Momentum was dominating today's ranking (without it, Spearman 0.15 with ours), so its weight was set to 0.
 
+### Final run · FROZEN (all inputs dated; codes = IPC from each application's own office)
+
+The classification dating (`ipc_own_office`) was chosen **before** seeing its results, as the only option both complete and leak-free, and Step 4 was frozen on whatever it gave. Checks: 93% of IPC codes were given by the application's own office; 91–99% of the back-test families have at least one visible code at T in every year.
+
+- **Weights learned on 2014–2017 (433 families):** family size 0.38, backward citations 0.26, originality 0.23, recombination 0.13; scope (classification groups), hot subfield and text novelty 0.
+- **Test years 2018–2020 (713 families), Spearman within year:**
+
+| Outcome | Future score | Best single baseline | Difference ours − baseline, 95% | Top-10% lift |
+|---|---|---|---|---|
+| Granted | 0.23 | backward citations 0.19 | [−0.02, +0.08]: same | 1.2 |
+| New offices | 0.18 | family size 0.28 | [−0.21, +0.03]: same | 2.3 |
+| Forward citations | 0.05 | backward citations 0.05 | [−0.04, +0.05]: same | 1.3 |
+
+- **The look-ahead bias, measured.** With undated inputs, backward citations and scope each correlated 0.44 with new offices; with dated inputs, 0.05 and −0.01. Both links came from information created by the expansion itself: the new office's examiner citations, and its classification codes copied onto the family. A back-test without dating would have reported them as the best predictors.
+- **Reading.** Nothing visible on the day of publication predicts later citations in this sector (best ρ = 0.05). The future score predicts grant and international expansion about as well as the best single indicator, and its top decile expands to 2.3× the average number of new offices. This is consistent with the kickoff's "open research problem" and with the known limits of forward-looking indicators.
+- **Firms (51 firm-years):** no signal (−0.02 with later citations, −0.14 with later filings); volume +0.54 with later filings; momentum −0.39.
+- **Robustness:** the shortlist ranking is stable to dropping any ingredient (Spearman ≥ 0.92) and to equal weights (0.90); momentum weighted 0.3 or 0.5 would change it (0.61, 0.50).
+- **Office bias** and **thin evidence at the top** (Samsung SDI, Siemens and Toshiba rest on 1–2 recent families) remain: see the limits.
+
 ### Fourth run (citations dated; CPC per application, which still leaks) · SUPERSEDED
 
 - **Weights learned on 2014–2017 (433 families):** CPC groups 0.54, backward citations 0.21, originality 0.15, recombination 0.09; family size, hot subfield and text novelty 0.
