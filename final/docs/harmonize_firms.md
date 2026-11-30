@@ -20,7 +20,7 @@ The map merges two names only when the data shows they belong together. We start
 
 **The group name** of a firm is its name without organisational words at the end and without "CHINA" at the start: *CHINA HUANENG GROUP CORPORATION* gives *HUANENG*. It must contain a distinctive word, i.e. not only legal, sector or place words (the word lists are in the code). A name that also contains another firm's group name is a possible joint venture and is left apart, e.g. *TOSHIBA MITSUBISHI-ELECTRIC*.
 
-Result: 1,912 names become 1,491 firms.
+Result: 1,912 names become 1,491 firms. *(Count before NINGDE was added to the place words, which merged NINGDE CONTEMPORARY AMPEREX TECHNOLOGY, 33 families, into CONTEMPORARY AMPEREX TECHNOLOGY = CATL, whose Chinese name 宁德时代 starts with the city Ningde; update after rerunning.)*
 
 **The manual merges (Step 5).** Steps 1–4 cannot see a rename or a name written only in Chinese or Japanese. Three such cases surfaced in the Step 3 ranking, where the same company appeared more than once. We checked each one and merged it:
 

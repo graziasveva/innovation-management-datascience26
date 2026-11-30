@@ -104,8 +104,8 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
     from sqlalchemy import func
     from epo.tipdata.patstat import PatstatClient
     from epo.tipdata.patstat.database.models import (
-        TLS201_APPLN, TLS203_APPLN_ABSTR, TLS206_PERSON, TLS207_PERS_APPLN, TLS211_PAT_PUBLN, TLS212_CITATION,
-        TLS224_APPLN_CPC, TLS225_DOCDB_FAM_CPC, TLS228_DOCDB_FAM_CITN,
+        TLS201_APPLN, TLS203_APPLN_ABSTR, TLS206_PERSON, TLS207_PERS_APPLN, TLS209_APPLN_IPC, TLS211_PAT_PUBLN,
+        TLS212_CITATION, TLS224_APPLN_CPC, TLS225_DOCDB_FAM_CPC, TLS228_DOCDB_FAM_CITN,
     )
 
     patstat = PatstatClient(env=env)
@@ -128,6 +128,13 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
 
         cpc = run(lambda c: db.query(TLS224_APPLN_CPC.appln_id, symbol.label("cpc"))
                   .filter(TLS224_APPLN_CPC.appln_id.in_(c)), appln_ids, ["appln_id", "cpc"])
+
+        # IPC per application with the office that generated each code: an office classifies its own application when
+        # it publishes it, so own-office codes are dated by that publication and are never copied from later members
+        ipc = run(lambda c: db.query(
+            TLS209_APPLN_IPC.appln_id, func.replace(TLS209_APPLN_IPC.ipc_class_symbol, " ", "").label("ipc"),
+            TLS209_APPLN_IPC.ipc_gener_auth,
+        ).filter(TLS209_APPLN_IPC.appln_id.in_(c)), appln_ids, ["appln_id", "ipc", "ipc_gener_auth"])
 
         # family CPC with the date each code was allocated (and by which office): dates the codes for the back-test
         fam_symbol = func.replace(TLS225_DOCDB_FAM_CPC.cpc_class_symbol, " ", "")
@@ -198,7 +205,7 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
     print(f"PATSTAT ({env}): {len(apps):,} applications, {len(cpc):,} CPC rows, {len(owners):,} applicant links, "
           f"{len(back):,} dated backward citations ({back.year.isna().mean():.1%} without a date, dropped), "
           f"{len(fwd):,} forward family citations, {len(abstracts):,} English abstracts")
-    return dict(apps=apps, cpc=cpc, fam_cpc=fam_cpc, owners=owners, back=back, cited_cpc=cited_cpc, fwd=fwd,
+    return dict(apps=apps, cpc=cpc, ipc=ipc, fam_cpc=fam_cpc, owners=owners, back=back, cited_cpc=cited_cpc, fwd=fwd,
                 abstracts=abstracts)
 
 
@@ -235,8 +242,19 @@ def prepare(raw: dict, cfg=CONFIG) -> dict:
     #                so they are hidden too early rather than too late (no look-ahead; prints how often)
     #   application  the first published application carrying the code (tls224): codes are copied onto every member
     #                of the family, so a code given later can be seen too early (look-ahead)
+    #   ipc_own_office  IPC codes (tls209) that the office gave its OWN application, dated by that application's
+    #                publication: complete (IPC exists for the whole period) and never copied from later members
     first_publ = fam.first_publn_year
-    if cfg.get("cpc_dating", "action_date") == "action_date":
+    dating = cfg.get("cpc_dating", "ipc_own_office")
+    if dating == "ipc_own_office":
+        c = raw["ipc"].dropna(subset=["ipc"]).merge(apps[["appln_id", "docdb_family_id", "appln_auth"]], on="appln_id")
+        gener = c.ipc_gener_auth.fillna("").astype(str).str.strip()
+        own = (gener == c.appln_auth) | (gener == "")               # blank = not recorded: kept, dated by its application
+        print(f"IPC codes: {own.mean():.0%} given by the application's own office (kept), "
+              f"{(gener == '').mean():.0%} with no generating office recorded")
+        c = c[own]
+        c = c.assign(code=cpc_code(c.ipc, cfg["cpc_level"]), year=c.appln_id.map(publ))
+    elif dating == "action_date":
         c = raw["fam_cpc"].dropna(subset=["cpc"])
         c = c[~c.cpc.str.startswith("Y") & c.docdb_family_id.isin(fam.index)]
         year = pd.to_datetime(c.cpc_action_date, errors="coerce").dt.year

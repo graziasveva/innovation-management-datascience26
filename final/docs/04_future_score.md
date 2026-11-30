@@ -11,7 +11,7 @@ The future score ranks firms by how strong their technology is likely to be tomo
    - the **backward** citations, per citing publication and with its date (`tls211` → `tls212`), mapped to the cited families, and the CPC subclasses of the cited families;
    - the **forward** citations (`tls228`), dated by the citing family's first publication. These are used only as outcomes in the back-test;
    - the English abstracts (`tls203`).
-2. **Seven ingredients per family** (next section). Each is computed **only from the data published up to the cutoff** (`as_of`): the CPC codes allocated by then (`tls225.cpc_action_date`), the citations made by publications dated by then (`tls211` → `tls212`), and the abstract of the earliest application published by then. `tls228` (family citations) has no dates, so it is used only for the forward citations, an outcome.
+2. **Seven ingredients per family** (next section). Each is computed **only from the data published up to the cutoff** (`as_of`): the classification codes known by then (IPC codes that each office gave its own application, dated by that application's publication: `cpc_dating: ipc_own_office`), the citations made by publications dated by then (`tls211` → `tls212`), and the abstract of the earliest application published by then. `tls228` (family citations) has no dates, so it is used only for the forward citations, an outcome.
 3. **Back-test and weights.** Every family first published in a year T from 2014 to 2020 is scored as if we stood at the end of T. Its outcomes over the next 5 years are then measured. The weights are learned on T ≤ 2017 and judged on T = 2018–2020 only (see below).
 4. **Family score.** Each ingredient becomes a percentile among the families scored together (0–1). The family score is the weighted mean of the percentiles the family has. A family without an English abstract is scored on the other ingredients.
 5. **Firm score** = (1 − w) × quality + w × 100 × momentum, with w = `momentum_weight` = **0**: the back-test showed that momentum *anti*-predicts a firm's later filings (below), so it is reported in the table but not scored.
@@ -73,7 +73,7 @@ The future score ranks firms by how strong their technology is likely to be tomo
 - **Families (713).** The future score correlates 0.13 with forward citations, 0.10 with grant and 0.42 with new offices. Top-10% lift: 1.28 and 5.2. It does **not** beat the best single baseline: CPC groups on citations (difference [−0.04, −0.01]); backward citations on new offices (ns) and grant (0.29; difference [−0.28, −0.11]). Backward citations was not yet an ingredient, so it has been added.
 - **Firms (51 firm-years).** Momentum correlated **−0.39** with the firm's later filings, while volume correlated +0.54. Firms with a burst of filings, mostly small newcomers at the cap, file less afterwards: regression to the mean. Momentum was dominating today's ranking (without it, Spearman 0.15 with ours), so its weight was set to 0.
 
-### Final run (leak fixed with `as_of`) · the numbers for the deck
+### Fourth run (citations dated; CPC per application, which still leaks) · SUPERSEDED
 
 - **Weights learned on 2014–2017 (433 families):** CPC groups 0.54, backward citations 0.21, originality 0.15, recombination 0.09; family size, hot subfield and text novelty 0.
 - **Test years 2018–2020 (713 families), Spearman within year:**
@@ -110,7 +110,10 @@ In this run, CPC codes came from every application of the family, and backward c
 
 ### Limits of the back-test (to state in the deck)
 
-- **CPC codes are dated by their allocation date** (`tls225.cpc_action_date`, `cpc_dating: action_date`). `tls224`, per application, has no dates, and the codes of a family are copied onto all its members: in the previous run, a code the EPO gave years after T was visible at T. With allocation dates that leak is gone, but codes re-allocated after a CPC revision carry the later date and are hidden too early. The script prints how many codes were allocated more than 2 years after the family's first publication, and the share of back-test families with at least one visible code (`with_cpc`). The firm map is also built on current names. Both leak a little information from after T.
+- **Which classification codes were known at T.** Three options were tried, and the last was chosen **before** seeing its results, as the only one both complete and leak-free:
+  - `application`: CPC per application (`tls224`). The codes of a family are copied onto all its members, so a code the EPO gave after T was visible at T (leak). Fourth run.
+  - `action_date`: CPC by allocation date (`tls225`). No leak, but CPC only started in 2013 and many families were classified in bulk later: only 22% of the 2014 families had any visible code at T (codes hidden). Fifth run: future score 0.04 / 0.20 / 0.17 with citations / grant / new offices.
+  - `ipc_own_office` (used): IPC codes (`tls209`) that the office gave its own application, dated by that application's publication. IPC exists for the whole period, and codes generated by another office (`ipc_gener_auth`) are dropped. The ingredient keeps the name `cpc_groups` in the code.
 - **Recombination is "new to the sector",** not new to all of PATSTAT. A pair may be common in other sectors.
 - **Citation coverage differs by office.** Most families are CN-only, and CN families carry fewer citations in PATSTAT. Originality covered 29% of the recent families in the first run.
 - **"Granted" is today's status,** not the status at T+5. A family filed in 2020 has had less time to be granted. Within-year ranks remove most of this bias.

@@ -57,6 +57,14 @@ def test_group_name_positions_and_joint_ventures():
     assert f["EAST CHINA ELECTRIC POWER RESEARCH INSTITUTE COMPANY"] != f["EAST GROUP"]                   # EAST is generic
 
 
+def test_catl_city_prefix_is_merged():
+    """NINGDE is the Fujian city in CATL's Chinese name: rule 4 (group name after a place word) merges the two."""
+    f = firms_of(["CONTEMPORARY AMPEREX TECHNOLOGY COMPANY", "NINGDE CONTEMPORARY AMPEREX TECHNOLOGY",
+                  "JIANGSU CORE-CIRCLES AMPEREX TECHNOLOGY COMPANY"])
+    assert f["NINGDE CONTEMPORARY AMPEREX TECHNOLOGY"] == f["CONTEMPORARY AMPEREX TECHNOLOGY COMPANY"]
+    assert f["JIANGSU CORE-CIRCLES AMPEREX TECHNOLOGY COMPANY"] != f["CONTEMPORARY AMPEREX TECHNOLOGY COMPANY"]
+
+
 def test_no_merge_without_evidence_in_the_names():
     f = firms_of(["PANASONIC CORPORATION", "SANYO ELECTRIC COMPANY"])     # owned by Panasonic, but nothing shows it
     assert f["SANYO ELECTRIC COMPANY"] != f["PANASONIC CORPORATION"]

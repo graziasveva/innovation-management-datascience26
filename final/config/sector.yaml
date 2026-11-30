@@ -53,8 +53,11 @@ future_score:                # Step 4 · src/04_future_score.py · every choice 
                                     # or fixed, e.g. {originality: 1, recombination: 1, hot_subfield: 1, text_novelty: 1,
                                     #                 family_size: 1, cpc_groups: 1}
   cpc_level: group                 # CPC level for recombination and hot subfields: group (H01M10) or subclass (H01M)
-  cpc_dating: action_date           # when a CPC code counts as known: action_date = its allocation date (tls225, no
-                                    # look-ahead) · application = first published member carrying it (tls224, leaks)
+  cpc_dating: ipc_own_office        # which codes are known at T (scope, recombination, hot subfield). Chosen BEFORE seeing
+                                    # its results, as the only complete and leak-free option:
+                                    #   ipc_own_office = IPC each office gave its own application, dated by its publication
+                                    #   action_date    = CPC by allocation date (tls225): hides codes (22% of 2014 families with any)
+                                    #   application    = CPC per application (tls224): leaks codes given later to the family
   min_cited: 2                      # originality needs at least N cited families (else missing -> neutral)
   hot_window: 3                     # growth of a CPC group: last N complete years vs the N before, minus the sector's growth
   min_group_families: 3             # groups with fewer families in the 2N years are too noisy to call hot
