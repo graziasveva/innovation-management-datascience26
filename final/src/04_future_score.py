@@ -86,7 +86,7 @@ def build_config(path: str | Path = CONFIG_PATH) -> dict:
         chunk=y["patstat"]["chunk"],
         n_firms=comp["n_firms_to_score"],
         **{k: f[k] for k in ["publication_years", "data_cutoff", "completeness_lag", "keep_ipr", "weights",
-                             "cpc_level", "min_cited", "hot_window", "min_group_families", "text_encoder",
+                             "cpc_level", "cpc_dating", "min_cited", "hot_window", "min_group_families", "text_encoder",
                              "text_lookback", "text_top_k", "min_recent_families", "shrinkage", "momentum_weight",
                              "inactive_gap",
                              "momentum_past_years", "momentum_cap", "backtest_years", "tune_last_year",
@@ -105,7 +105,7 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
     from epo.tipdata.patstat import PatstatClient
     from epo.tipdata.patstat.database.models import (
         TLS201_APPLN, TLS203_APPLN_ABSTR, TLS206_PERSON, TLS207_PERS_APPLN, TLS211_PAT_PUBLN, TLS212_CITATION,
-        TLS224_APPLN_CPC, TLS228_DOCDB_FAM_CITN,
+        TLS224_APPLN_CPC, TLS225_DOCDB_FAM_CPC, TLS228_DOCDB_FAM_CITN,
     )
 
     patstat = PatstatClient(env=env)
@@ -128,6 +128,14 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
 
         cpc = run(lambda c: db.query(TLS224_APPLN_CPC.appln_id, symbol.label("cpc"))
                   .filter(TLS224_APPLN_CPC.appln_id.in_(c)), appln_ids, ["appln_id", "cpc"])
+
+        # family CPC with the date each code was allocated (and by which office): dates the codes for the back-test
+        fam_symbol = func.replace(TLS225_DOCDB_FAM_CPC.cpc_class_symbol, " ", "")
+        fam_cpc = run(lambda c: db.query(
+            TLS225_DOCDB_FAM_CPC.docdb_family_id, fam_symbol.label("cpc"),
+            TLS225_DOCDB_FAM_CPC.cpc_action_date, TLS225_DOCDB_FAM_CPC.cpc_gener_auth,
+        ).filter(TLS225_DOCDB_FAM_CPC.docdb_family_id.in_(c)), family_ids,
+            ["docdb_family_id", "cpc", "cpc_action_date", "cpc_gener_auth"])
 
         owners = run(lambda c: db.query(
             TLS207_PERS_APPLN.appln_id, TLS206_PERSON.psn_name, TLS206_PERSON.psn_sector,
@@ -190,7 +198,8 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
     print(f"PATSTAT ({env}): {len(apps):,} applications, {len(cpc):,} CPC rows, {len(owners):,} applicant links, "
           f"{len(back):,} dated backward citations ({back.year.isna().mean():.1%} without a date, dropped), "
           f"{len(fwd):,} forward family citations, {len(abstracts):,} English abstracts")
-    return dict(apps=apps, cpc=cpc, owners=owners, back=back, cited_cpc=cited_cpc, fwd=fwd, abstracts=abstracts)
+    return dict(apps=apps, cpc=cpc, fam_cpc=fam_cpc, owners=owners, back=back, cited_cpc=cited_cpc, fwd=fwd,
+                abstracts=abstracts)
 
 
 # --------------------------------------------------------------------------- 2. families, codes, firms
@@ -220,11 +229,28 @@ def prepare(raw: dict, cfg=CONFIG) -> dict:
     publ = publ.where(publ < 9999)
 
     # CPC codes of each family at the chosen level, Y tags out (Y02E is on almost every family of the sector), with the
-    # first year the code was on a published application of the family
-    c = raw["cpc"].dropna(subset=["cpc"]).merge(apps[["appln_id", "docdb_family_id"]], on="appln_id")
-    c = c[~c.cpc.str.startswith("Y")]
-    cpc_app = (c.assign(code=cpc_code(c.cpc, cfg["cpc_level"]), year=c.appln_id.map(publ))
-                .dropna(subset=["year"]).groupby(["docdb_family_id", "code"]).year.min().reset_index())
+    # year the code became visible. `cpc_dating`:
+    #   action_date  the allocation date of the code (tls225.cpc_action_date): a code the EPO gave in 2019 to a family
+    #                published in 2016 is NOT seen in 2016. Codes re-allocated after a CPC revision carry the later date,
+    #                so they are hidden too early rather than too late (no look-ahead; prints how often)
+    #   application  the first published application carrying the code (tls224): codes are copied onto every member
+    #                of the family, so a code given later can be seen too early (look-ahead)
+    first_publ = fam.first_publn_year
+    if cfg.get("cpc_dating", "action_date") == "action_date":
+        c = raw["fam_cpc"].dropna(subset=["cpc"])
+        c = c[~c.cpc.str.startswith("Y") & c.docdb_family_id.isin(fam.index)]
+        year = pd.to_datetime(c.cpc_action_date, errors="coerce").dt.year
+        missing = year.isna().mean()
+        year = year.fillna(c.docdb_family_id.map(first_publ))         # no date: known at first publication
+        late = (year > c.docdb_family_id.map(first_publ) + 2).mean()
+        print(f"CPC codes dated by allocation: {missing:.1%} without a date (set to the first publication), "
+              f"{late:.0%} allocated more than 2 years after the family's first publication")
+        c = c.assign(code=cpc_code(c.cpc, cfg["cpc_level"]), year=year)
+    else:
+        c = raw["cpc"].dropna(subset=["cpc"]).merge(apps[["appln_id", "docdb_family_id"]], on="appln_id")
+        c = c[~c.cpc.str.startswith("Y")]
+        c = c.assign(code=cpc_code(c.cpc, cfg["cpc_level"]), year=c.appln_id.map(publ))
+    cpc_app = c.dropna(subset=["year"]).groupby(["docdb_family_id", "code"]).year.min().reset_index()
 
     # national applications: no PCT requests (WO), no translations of EP patents (kind T), as in Step 3
     national = apps[(apps.appln_auth != "WO") & (~apps.appln_kind.str.startswith("T"))]
@@ -591,7 +617,8 @@ def backtest(data: dict, cfg=CONFIG) -> dict:
             parts.append(c)
     panel = pd.concat(parts)
     print(panel.groupby("cohort")[INGREDIENTS].apply(lambda d: d.notna().mean()).round(2)
-          .assign(families=panel.groupby("cohort").size()).to_string())
+          .assign(with_cpc=panel.groupby("cohort").cpc_groups.apply(lambda x: (x > 0).mean()).round(2),
+                  families=panel.groupby("cohort").size()).to_string())
 
     if cfg["weights"] == "learned":
         weights_table = learn_weights(panel[panel.cohort <= tune])
