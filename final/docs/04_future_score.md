@@ -8,10 +8,10 @@ The future score ranks firms by how strong their technology is likely to be tomo
 
 1. **Data.** For the families of the sector, the script queries PATSTAT for:
    - the applications (`tls201`), their CPC codes (`tls224`) and their applicants (`tls206`, `tls207`);
-   - the **backward** citations between families (`tls228`), and the CPC subclasses of the cited families;
+   - the **backward** citations, per citing publication and with its date (`tls211` → `tls212`), mapped to the cited families, and the CPC subclasses of the cited families;
    - the **forward** citations (`tls228`), dated by the citing family's first publication. These are used only as outcomes in the back-test;
    - the English abstracts (`tls203`).
-2. **Seven ingredients per family** (next section). Each is computed **only from the data published up to the cutoff**.
+2. **Seven ingredients per family** (next section). Each is computed **only from the data published up to the cutoff** (`as_of`): the CPC codes of the applications published by then, the citations made by publications dated by then (`tls211` → `tls212`), and the abstract of the earliest application published by then. `tls228` (family citations) has no dates, so it is used only for the forward citations, an outcome.
 3. **Back-test and weights.** Every family first published in a year T from 2014 to 2020 is scored as if we stood at the end of T. Its outcomes over the next 5 years are then measured. The weights are learned on T ≤ 2017 and judged on T = 2018–2020 only (see below).
 4. **Family score.** Each ingredient becomes a percentile among the families scored together (0–1). The family score is the weighted mean of the percentiles the family has. A family without an English abstract is scored on the other ingredients.
 5. **Firm score** = (1 − w) × quality + w × 100 × momentum, with w = `momentum_weight` = **0**: the back-test showed that momentum *anti*-predicts a firm's later filings (below), so it is reported in the table but not scored.
@@ -73,7 +73,9 @@ The future score ranks firms by how strong their technology is likely to be tomo
 - **Families (713).** The future score correlates 0.13 with forward citations, 0.10 with grant and 0.42 with new offices. Top-10% lift: 1.28 and 5.2. It does **not** beat the best single baseline: CPC groups on citations (difference [−0.04, −0.01]); backward citations on new offices (ns) and grant (0.29; difference [−0.28, −0.11]). Backward citations was not yet an ingredient, so it has been added.
 - **Firms (51 firm-years).** Momentum correlated **−0.39** with the firm's later filings, while volume correlated +0.54. Firms with a burst of filings, mostly small newcomers at the cap, file less afterwards: regression to the mean. Momentum was dominating today's ranking (without it, Spearman 0.15 with ours), so its weight was set to 0.
 
-### Final run (seven ingredients, momentum not scored) · the numbers for the deck
+### Third run (seven ingredients, momentum not scored) · SUPERSEDED: it leaked information from after T
+
+In this run, CPC codes came from every application of the family, and backward citations from `tls228`, which has no dates. A family that expanded to the EPO after T gained, after T, the EP examiner's citations and extra CPC codes, and the back-test used them at T. Scope and backward citations, the two heaviest ingredients, were therefore partly a consequence of the outcome "new offices". The fix (`as_of`) dates both; the numbers below are kept only to show the size of the leak once the fixed run is in.
 
 - **Weights learned on 2014–2017 (433 families):** backward citations 0.47, CPC groups 0.38, originality 0.10, recombination 0.05; family size, hot subfield and text novelty 0.
 - **Test years 2018–2020 (713 families), Spearman within year:**
@@ -91,7 +93,7 @@ The future score ranks firms by how strong their technology is likely to be tomo
 
 ### Limits of the back-test (to state in the deck)
 
-- **CPC codes and the firm map are today's.** Classes get reclassified, and the firm map is built on current names. Both leak a little information from after T.
+- **CPC codes are dated by the publication of their application, but the classification itself is today's.** Reclassification is not dated in PATSTAT. The firm map is also built on current names. Both leak a little information from after T.
 - **Recombination is "new to the sector",** not new to all of PATSTAT. A pair may be common in other sectors.
 - **Citation coverage differs by office.** Most families are CN-only, and CN families carry fewer citations in PATSTAT. Originality covered 29% of the recent families in the first run.
 - **"Granted" is today's status,** not the status at T+5. A family filed in 2020 has had less time to be granted. Within-year ranks remove most of this bias.

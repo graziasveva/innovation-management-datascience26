@@ -114,6 +114,17 @@ def test_text_novelty_zero_for_a_copy_of_prior_art():
     assert n[3] < 1e-9 and abs(n[4] - 1) < 1e-9
 
 
+def test_as_of_hides_what_was_published_after_the_cutoff():
+    """Family 1 is published in 2016 with code A and one citation; in 2019 an EP member adds code B, a citation and an
+    English abstract. Seen at 2016: A and one citation, no abstract. Seen at 2019: everything."""
+    data = {"cpc_app": pd.DataFrame({"docdb_family_id": [1, 1], "code": ["A", "B"], "year": [2016, 2019]}),
+            "back": pd.DataFrame({"family": [1, 1], "cited_family": [10, 11], "year": [2016, 2019]}),
+            "abstracts": pd.DataFrame({"docdb_family_id": [1], "year": [2019], "abstract": ["flow battery"]})}
+    then, now = fs.as_of(data, 2016), fs.as_of(data, 2019)
+    assert then["fam_cpc"].code.tolist() == ["A"] and then["back"].cited_family.tolist() == [10]
+    assert then["texts"].empty and len(now["fam_cpc"]) == 2 and len(now["back"]) == 2 and len(now["texts"]) == 1
+
+
 def test_family_score_uses_the_available_ingredients():
     ing = pd.DataFrame({"a": [1.0, 2.0], "b": [np.nan, 5.0]}, index=[1, 2])
     s = fs.family_scores(ing, {"a": 0.5, "b": 0.5})
@@ -145,8 +156,11 @@ def synthetic_sector(n=600, seed=1):
     fam = pd.DataFrame({"priority_year": prio, "first_publn_year": prio + rng.integers(1, 3, n)},
                        index=pd.Index(ids, name="docdb_family_id")).astype(float)
     groups = [f"H01M{i}" for i in range(60)]          # enough groups that some pairs are still new in 2014-2015
-    fam_cpc = pd.DataFrame([(f, g) for f in ids for g in rng.choice(groups, rng.integers(1, 5), replace=False)],
-                           columns=["docdb_family_id", "code"])
+    publ = fam.first_publn_year.to_dict()
+    cpc_app = pd.DataFrame([(f, g, publ[f] + rng.choice([0, 0, 0, 3]))   # some codes arrive with a later member
+                            for f in ids for g in rng.choice(groups, rng.integers(1, 5), replace=False)],
+                           columns=["docdb_family_id", "code", "year"]).groupby(["docdb_family_id", "code"]).year.min() \
+        .reset_index()
     offices = ["CN", "EP", "US", "JP", "KR"]
     national = pd.DataFrame([(f, o, prio[f - 1] + d, prio[f - 1] + d + 1, rng.choice(["Y", "N"]))
                              for f in ids for o in rng.choice(offices, rng.integers(1, 4), replace=False)
@@ -154,8 +168,10 @@ def synthetic_sector(n=600, seed=1):
                             columns=["docdb_family_id", "appln_auth", "appln_filing_year", "earliest_publn_year",
                                      "granted"])
     fam_firm = pd.DataFrame({"docdb_family_id": ids, "firm": rng.choice([f"FIRM {i}" for i in range(8)], n)})
-    back = pd.DataFrame([(f, c) for f in ids for c in rng.choice(np.arange(10_000, 10_100), rng.integers(0, 6))],
-                        columns=["family", "cited_family"]).drop_duplicates()
+    back = pd.DataFrame([(f, c, publ[f] + rng.choice([0, 0, 2])) for f in ids
+                         for c in rng.choice(np.arange(10_000, 10_100), rng.integers(0, 6))],
+                        columns=["family", "cited_family", "year"]).groupby(["family", "cited_family"]).year.min() \
+        .reset_index()
     cited_cpc = pd.DataFrame({"cited_family": np.arange(10_000, 10_100),
                               "cpc4": rng.choice(["H01M", "H02J", "F03G", "Y02E"], 100)})
     citing = rng.choice(ids, 3 * n)
@@ -164,9 +180,10 @@ def synthetic_sector(n=600, seed=1):
                         "citing_year": fam.first_publn_year.reindex(citing).to_numpy()})
     fwd = fwd[fwd.citing_year > fam.first_publn_year.reindex(cited).to_numpy()]
     words = [f"w{i}" for i in range(60)]
-    texts = pd.Series({f: " ".join(rng.choice(words, 12)) for f in ids})
-    return dict(fam=fam, fam_cpc=fam_cpc, national=national, fam_firm=fam_firm, back=back, cited_cpc=cited_cpc,
-                fwd=fwd, texts=texts)
+    abstracts = pd.DataFrame({"docdb_family_id": ids, "year": [publ[f] for f in ids],
+                              "abstract": [" ".join(rng.choice(words, 12)) for _ in ids]})
+    return dict(fam=fam, cpc_app=cpc_app, national=national, fam_firm=fam_firm, back=back, cited_cpc=cited_cpc,
+                fwd=fwd, abstracts=abstracts)
 
 
 def test_future_score_end_to_end_on_synthetic_data(tmp_path):

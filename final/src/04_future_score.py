@@ -36,7 +36,8 @@ At firm level: score at T vs the firm's later filings and citations, baseline vo
 Input   data/families.csv (Step 0) · outputs/tables/present_scores.csv (Step 3: the firms to score)
         config/sector.yaml (sections patstat, future_score) · src/harmonize_firms.py (firm_of)
         PATSTAT (TIP): tls201 (families, dates, offices, grants), tls224 (CPC), tls206 + tls207 (applicants),
-                       tls228 (family citations, both directions), tls203 (English abstracts)
+                       tls211 + tls212 (dated backward citations), tls228 (forward family citations),
+                       tls203 (English abstracts)
 Output  outputs/tables/future_scores.csv              shortlisted firms: ingredients, quality, momentum, score, rank
         outputs/tables/future_scores_all.csv          every firm with enough recent families (emerging players)
         outputs/tables/future_scores_robustness.csv   rank of the shortlist under other choices
@@ -98,13 +99,13 @@ CONFIG = build_config()
 
 # --------------------------------------------------------------------------- 1. PATSTAT
 def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: bool) -> dict:
-    """Raw tables: applications, CPC, applicants, backward and forward family citations, CPC of the cited families,
-    English abstracts."""
+    """Raw tables: applications, CPC, applicants, DATED backward citations (per citing publication), forward family
+    citations, CPC of the cited families, English abstracts (per application)."""
     from sqlalchemy import func
     from epo.tipdata.patstat import PatstatClient
     from epo.tipdata.patstat.database.models import (
-        TLS201_APPLN, TLS203_APPLN_ABSTR, TLS206_PERSON, TLS207_PERS_APPLN, TLS224_APPLN_CPC,
-        TLS228_DOCDB_FAM_CITN,
+        TLS201_APPLN, TLS203_APPLN_ABSTR, TLS206_PERSON, TLS207_PERS_APPLN, TLS211_PAT_PUBLN, TLS212_CITATION,
+        TLS224_APPLN_CPC, TLS228_DOCDB_FAM_CITN,
     )
 
     patstat = PatstatClient(env=env)
@@ -134,11 +135,24 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
          .filter(TLS207_PERS_APPLN.applt_seq_nr > 0)
          .filter(TLS207_PERS_APPLN.appln_id.in_(c)), appln_ids, ["appln_id", "psn_name", "psn_sector"])
 
-        # backward: the families cited by each sector family (originality, baseline)
+        # backward, DATED: the citations made by each publication of the sector, with the date of that publication
+        # (TLS211 -> TLS212, as in tutorial 3, notebook 30). TLS228 has no dates: a citation added in 2019 by the EP
+        # search report of a family first published in 2016 would leak into a back-test frozen in 2016.
         back = run(lambda c: db.query(
-            TLS228_DOCDB_FAM_CITN.docdb_family_id.label("family"),
-            TLS228_DOCDB_FAM_CITN.cited_docdb_family_id.label("cited_family"),
-        ).filter(TLS228_DOCDB_FAM_CITN.docdb_family_id.in_(c)), family_ids, ["family", "cited_family"])
+            TLS211_PAT_PUBLN.appln_id, TLS211_PAT_PUBLN.publn_date, TLS212_CITATION.cited_pat_publn_id,
+        ).join(TLS212_CITATION, TLS212_CITATION.pat_publn_id == TLS211_PAT_PUBLN.pat_publn_id)
+         .filter(TLS212_CITATION.cited_pat_publn_id > 0)
+         .filter(TLS211_PAT_PUBLN.appln_id.in_(c)).distinct(), appln_ids, ["appln_id", "publn_date", "cited_pat_publn_id"])
+        back = back[back.cited_pat_publn_id < 900_000_001]           # artificial publications (tutorial 3)
+        cited_fam = run(lambda c: db.query(
+            TLS211_PAT_PUBLN.pat_publn_id.label("cited_pat_publn_id"),
+            TLS201_APPLN.docdb_family_id.label("cited_family"),
+        ).join(TLS201_APPLN, TLS201_APPLN.appln_id == TLS211_PAT_PUBLN.appln_id)
+         .filter(TLS211_PAT_PUBLN.pat_publn_id.in_(c)), back.cited_pat_publn_id, ["cited_pat_publn_id", "cited_family"])
+        back = (back.merge(apps[["appln_id", "docdb_family_id"]], on="appln_id")
+                    .merge(cited_fam, on="cited_pat_publn_id")
+                    .assign(year=lambda d: pd.to_datetime(d.publn_date, errors="coerce").dt.year)
+                    .rename(columns={"docdb_family_id": "family"})[["family", "cited_family", "year"]])
 
         # CPC subclasses of the cited families, through their applications (cut to 4 characters in the database)
         cited_cpc = run(lambda c: db.query(
@@ -159,13 +173,14 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
          .group_by(TLS201_APPLN.docdb_family_id), fwd.citing_family, ["citing_family", "citing_year"])
         fwd = fwd.merge(years, on="citing_family", how="left")
 
-        abstracts = pd.DataFrame(columns=["docdb_family_id", "abstract"])
+        abstracts = pd.DataFrame(columns=["appln_id", "docdb_family_id", "abstract"])
         if with_text:
             abstracts = run(lambda c: db.query(
-                TLS201_APPLN.docdb_family_id, TLS203_APPLN_ABSTR.appln_abstract.label("abstract"),
+                TLS201_APPLN.appln_id, TLS201_APPLN.docdb_family_id,
+                TLS203_APPLN_ABSTR.appln_abstract.label("abstract"),
             ).join(TLS203_APPLN_ABSTR, TLS203_APPLN_ABSTR.appln_id == TLS201_APPLN.appln_id)
              .filter(TLS203_APPLN_ABSTR.appln_abstract_lg == "en")
-             .filter(TLS201_APPLN.appln_id.in_(c)), appln_ids, ["docdb_family_id", "abstract"])
+             .filter(TLS201_APPLN.appln_id.in_(c)), appln_ids, ["appln_id", "docdb_family_id", "abstract"])
     finally:
         try:
             patstat.close_session()
@@ -173,7 +188,8 @@ def fetch_from_patstat(family_ids: list[int], env: str, chunk: int, with_text: b
             pass
 
     print(f"PATSTAT ({env}): {len(apps):,} applications, {len(cpc):,} CPC rows, {len(owners):,} applicant links, "
-          f"{len(back):,} backward and {len(fwd):,} forward family citations, {len(abstracts):,} English abstracts")
+          f"{len(back):,} dated backward citations ({back.year.isna().mean():.1%} without a date, dropped), "
+          f"{len(fwd):,} forward family citations, {len(abstracts):,} English abstracts")
     return dict(apps=apps, cpc=cpc, owners=owners, back=back, cited_cpc=cited_cpc, fwd=fwd, abstracts=abstracts)
 
 
@@ -199,11 +215,16 @@ def prepare(raw: dict, cfg=CONFIG) -> dict:
                .agg(priority_year=("earliest_filing_year", "min"), first_publn_year=("earliest_publn_year", "min")))
     fam = fam.where(fam < 9999)                                   # 9999 = unknown
 
-    # CPC codes of each family at the chosen level, Y tags out (Y02E is on almost every family of the sector)
+    # each table keeps the YEAR its information became public, so that as_of(data, T) shows only what was known at T
+    publ = apps.set_index("appln_id").earliest_publn_year
+    publ = publ.where(publ < 9999)
+
+    # CPC codes of each family at the chosen level, Y tags out (Y02E is on almost every family of the sector), with the
+    # first year the code was on a published application of the family
     c = raw["cpc"].dropna(subset=["cpc"]).merge(apps[["appln_id", "docdb_family_id"]], on="appln_id")
     c = c[~c.cpc.str.startswith("Y")]
-    fam_cpc = (c.assign(code=cpc_code(c.cpc, cfg["cpc_level"]))[["docdb_family_id", "code"]]
-                .drop_duplicates().reset_index(drop=True))
+    cpc_app = (c.assign(code=cpc_code(c.cpc, cfg["cpc_level"]), year=c.appln_id.map(publ))
+                .dropna(subset=["year"]).groupby(["docdb_family_id", "code"]).year.min().reset_index())
 
     # national applications: no PCT requests (WO), no translations of EP patents (kind T), as in Step 3
     national = apps[(apps.appln_auth != "WO") & (~apps.appln_kind.str.startswith("T"))]
@@ -214,14 +235,28 @@ def prepare(raw: dict, cfg=CONFIG) -> dict:
     own["firm"] = own.psn_name.str.strip().map(firm_of)
     fam_firm = own[["docdb_family_id", "firm"]].drop_duplicates().reset_index(drop=True)
 
-    back = raw["back"].drop_duplicates()
-    back = back[back.family != back.cited_family]
+    back = raw["back"].dropna(subset=["year"])
+    back = back[back.family != back.cited_family].groupby(["family", "cited_family"]).year.min().reset_index()
     fwd = raw["fwd"].drop_duplicates(["citing_family", "cited_family"])
     fwd = fwd[fwd.citing_family != fwd.cited_family]
-    texts = (raw["abstracts"].dropna().assign(abstract=lambda d: d.abstract.str.strip())
-             .query("abstract != ''").drop_duplicates("docdb_family_id").set_index("docdb_family_id").abstract)
-    return dict(fam=fam, fam_cpc=fam_cpc, national=national, fam_firm=fam_firm, back=back,
-                cited_cpc=raw["cited_cpc"], fwd=fwd, texts=texts)
+    abstracts = (raw["abstracts"].dropna().assign(abstract=lambda d: d.abstract.str.strip(),
+                                                   year=lambda d: d.appln_id.map(publ))
+                 .query("abstract != ''").dropna(subset=["year"])[["docdb_family_id", "year", "abstract"]])
+    return dict(fam=fam, cpc_app=cpc_app, national=national, fam_firm=fam_firm, back=back,
+                cited_cpc=raw["cited_cpc"], fwd=fwd, abstracts=abstracts)
+
+
+def as_of(data: dict, cutoff: int) -> dict:
+    """What could be seen at the end of `cutoff`: the CPC codes of the applications published by then, the citations
+    made by publications dated by then, and the abstract of the earliest application published by then.
+    (Remaining leak: CPC codes are today's classification of those applications; reclassification is not dated.)"""
+    c = data["cpc_app"]
+    b = data["back"]
+    t = data["abstracts"]
+    t = t[t.year <= cutoff].sort_values("year", kind="stable").drop_duplicates("docdb_family_id")
+    return dict(fam_cpc=c.loc[c.year <= cutoff, ["docdb_family_id", "code"]],
+                back=b.loc[b.year <= cutoff, ["family", "cited_family"]],
+                texts=t.set_index("docdb_family_id").abstract)
 
 
 # --------------------------------------------------------------------------- 3. ingredients (pure functions)
@@ -305,13 +340,15 @@ _EMBEDDINGS: dict = {}
 
 def text_vectors(texts: pd.Series, pool_index: pd.Index, encoder: str):
     """Vectors of the pool's abstracts. TF-IDF is refitted on the pool, i.e. on the words known at the cutoff;
-    a sentence-transformers model is fixed, so every abstract is encoded once and reused across cutoffs."""
+    a sentence-transformers model is fixed, so each abstract is encoded once and reused across cutoffs."""
+    pool = texts.loc[pool_index].tolist()
     if encoder == "tfidf":
-        return encode(texts.loc[pool_index].tolist(), encoder)
-    key = (encoder, id(texts))
-    if key not in _EMBEDDINGS:
-        _EMBEDDINGS[key] = pd.DataFrame(encode(texts.tolist(), encoder), index=texts.index)
-    return _EMBEDDINGS[key].loc[pool_index].to_numpy()
+        return encode(pool, encoder)
+    cache = _EMBEDDINGS.setdefault(encoder, {})
+    new = [t for t in dict.fromkeys(pool) if t not in cache]
+    if new:
+        cache.update(zip(new, encode(new, encoder)))
+    return np.vstack([cache[t] for t in pool])
 
 
 def text_novelty(texts: pd.Series, priority_year: pd.Series, known, focal, lookback: int = 5, top_k: int = 5,
@@ -359,19 +396,20 @@ def score_cohort(data: dict, cutoff: int, cfg=CONFIG, n_years: int | None = None
     focal = fam.index[fam.first_publn_year.between(cutoff - n_years + 1, cutoff)]
     py = fam.priority_year
     last_complete = cutoff - cfg["completeness_lag"]
+    seen = as_of(data, cutoff)                                    # only what was public at the end of `cutoff`
 
     ing = pd.DataFrame(index=focal)
-    ing["originality"] = originality(data["back"], data["cited_cpc"], focal, cfg["min_cited"])
-    ing = ing.join(recombination(data["fam_cpc"], py, known, focal))
-    ing["hot_subfield"] = hot_subfield(data["fam_cpc"], py, known, focal, last_complete,
+    ing["originality"] = originality(seen["back"], data["cited_cpc"], focal, cfg["min_cited"])
+    ing = ing.join(recombination(seen["fam_cpc"], py, known, focal))
+    ing["hot_subfield"] = hot_subfield(seen["fam_cpc"], py, known, focal, last_complete,
                                        cfg["hot_window"], cfg["min_group_families"])
-    ing["text_novelty"] = text_novelty(data["texts"], py, known, focal, cfg["text_lookback"], cfg["text_top_k"],
+    ing["text_novelty"] = text_novelty(seen["texts"], py, known, focal, cfg["text_lookback"], cfg["text_top_k"],
                                        cfg["text_encoder"]) if cfg["text_encoder"] else np.nan
     ing["family_size"] = offices_published(data["national"], focal, cutoff).clip(lower=1)
-    fc = data["fam_cpc"]
+    fc = seen["fam_cpc"]
     ing["cpc_groups"] = fc[fc.docdb_family_id.isin(focal)].groupby("docdb_family_id").size() \
         .reindex(focal, fill_value=0).astype(float)
-    b = data["back"]
+    b = seen["back"]
     ing["backward_citations"] = b[b.family.isin(focal)].groupby("family").size().reindex(focal, fill_value=0) \
         .astype(float)
     ing["priority_year"] = py.reindex(focal)
