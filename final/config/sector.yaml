@@ -40,10 +40,30 @@ present_score:               # Step 3 · src/03_present_score.py · every choice
   weights: {volume: 0.25, influence: 0.25, success: 0.25, globalization: 0.25}   # equal: no indicator preferred a priori
   method: mean               # mean: each indicator / its mean, 100 = average firm · rrf: reciprocal rank fusion
 
-future_score:                # (not used yet: Step 4)
-  publication_years: [2025, 2026]   # "the last 1-2 years of published applications"
+future_score:                # Step 4 · src/04_future_score.py · every choice explained in docs/04_future_score.md
+  output_csv: outputs/tables/future_scores.csv   # shortlist scores; _all, _robustness, _backtest(_firms) written next to it
+  figure: outputs/figures/step4_backtest.png
+  publication_years: 2              # score the families first published in the last N years of the data ("last 1-2 years")
+  data_cutoff: null                 # last publication year of the PATSTAT edition; null = the latest year found in the data
+  completeness_lag: 3               # priority years after cutoff - lag are truncated (= cutoff 2026 - years.last_complete 2023)
+  keep_ipr: [PI]                    # inventions only, as in Step 3
+  # --- ingredients (each one a percentile among the sector's recent families, then a weighted mean)
+  weights: {originality: 0.25, recombination: 0.25, hot_subfield: 0.25, text_novelty: 0.25}  # equal: no a-priori preference
+  cpc_level: group                  # CPC level for recombination and hot subfields: group (H01M10) or subclass (H01M)
+  min_cited: 2                      # originality needs at least N cited families (else missing -> neutral)
+  hot_window: 3                     # growth of a CPC group: last N complete years vs the N before, minus the sector's growth
+  min_group_families: 3             # groups with fewer families in the 2N years are too noisy to call hot
+  text_encoder: tfidf               # tfidf (transparent, Kelly et al. 2021) or a sentence-transformers model,
+                                    # e.g. graziasveva93/sbert-adapt-ub (tutorial 2); null = skip text novelty
+  text_lookback: 5                  # prior art = sector families with priority in the N years before the focal one
+  text_top_k: 5                     # novelty = 1 - mean similarity to the k closest prior families
+  # --- from families to firms
+  min_recent_families: 3            # a firm needs N recent families to be scored (all-firms table and back-test)
+  shrinkage: 3                      # firm score pulled towards 100 as if it had N extra average families
+  # --- back-test (kickoff: "prove it works")
   backtest_freeze_year: 2015        # compute the score with data up to T only...
   backtest_outcome_years: 5         # ...and compare with what happened in the next N years
+  bootstrap: 500                    # resamples for the confidence intervals of the correlations
 
 quadrant:                    # (not used yet: Step 5)
   split: median              # where the axes are cut: median of the scored firms (or 100 = average)

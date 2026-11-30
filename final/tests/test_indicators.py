@@ -65,3 +65,109 @@ def test_no_merge_without_evidence_in_the_names():
 def test_deterministic():
     names = ["STATE GRID CORPORATION OF CHINA", "STATE GRID HUNAN ELECTRIC POWER COMPANY", "HITACHI", "HITACHI POWER SOLUTIONS COMPANY"]
     assert firms_of(names) == firms_of(list(reversed(names)))
+
+
+# --------------------------------------------------------------------------- Step 4 · future score
+import importlib  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+fs = importlib.import_module("04_future_score")        # module name starts with a digit
+
+
+def test_originality_hand_example():
+    """Family 1 cites A (H01M), B (H02J) and C (H01M + H02J, half each): shares 0.5 / 0.5 -> 1 - 0.5 = 0.5,
+    times N/(N-1) = 3/2 -> 0.75. Family 2 cites one family only: below min_cited -> missing."""
+    back = pd.DataFrame({"family": [1, 1, 1, 2], "cited_family": [10, 11, 12, 10]})
+    cited = pd.DataFrame({"cited_family": [10, 11, 12, 12, 12], "cpc4": ["H01M", "H02J", "H01M", "H02J", "Y02E"]})
+    o = fs.originality(back, cited, [1, 2], min_cited=2)
+    assert abs(o[1] - 0.75) < 1e-12 and np.isnan(o[2])
+
+
+def test_a_cpc_pair_seen_before_is_not_novel():
+    """2010: {a, b}. 2012: {a, b, c} -> ab seen in 2010, ac and bc new = 2; {a, c} in the same year 2012 -> new = 1
+    (same-year families are not earlier). One code only: 0."""
+    fam_cpc = pd.DataFrame({"docdb_family_id": [1, 1, 2, 2, 2, 3, 3, 4], "code": list("ababcaca")})
+    year = pd.Series({1: 2010, 2: 2012, 3: 2012, 4: 2012})
+    r = fs.recombination(fam_cpc, year, known=[1, 2, 3, 4], focal=[2, 3, 4])
+    assert r.to_dict() == {2: 2.0, 3: 1.0, 4: 0.0}
+
+
+def test_hot_subfield_is_growth_relative_to_the_sector():
+    """window 1: sector 2 -> 3 families, group A 1 -> 2, group B 1 -> 1. A focal family in A and B takes A:
+    log(3/2) - log(4/3) = log(9/8). A group never seen: missing."""
+    fam_cpc = pd.DataFrame({"docdb_family_id": [1, 2, 3, 4, 5, 6, 6, 7], "code": list("BAAABABC")})
+    year = pd.Series({1: 2019, 2: 2019, 3: 2020, 4: 2020, 5: 2020, 6: 2022, 7: 2022})
+    h = fs.hot_subfield(fam_cpc, year, known=[1, 2, 3, 4, 5, 6, 7], focal=[6, 7], last_complete=2020,
+                        window=1, min_families=2)
+    assert abs(h[6] - np.log(9 / 8)) < 1e-12 and np.isnan(h[7])
+
+
+def test_text_novelty_zero_for_a_copy_of_prior_art():
+    texts = pd.Series({1: "vanadium redox flow battery electrolyte membrane",
+                       2: "compressed air energy storage cavern turbine",
+                       3: "vanadium redox flow battery electrolyte membrane",      # copy of 1
+                       4: "superconducting magnetic coil flywheel"})               # no word shared with the past
+    year = pd.Series({1: 2015, 2: 2015, 3: 2016, 4: 2016})
+    n = fs.text_novelty(texts, year, known=[1, 2, 3, 4], focal=[3, 4], lookback=5, top_k=1)
+    assert n[3] < 1e-9 and abs(n[4] - 1) < 1e-9
+
+
+def test_family_score_uses_the_available_ingredients():
+    ing = pd.DataFrame({"a": [1.0, 2.0], "b": [np.nan, 5.0]}, index=[1, 2])
+    s = fs.family_scores(ing, {"a": 0.5, "b": 0.5})
+    assert s[1] == 0.5 and s[2] == 1.0          # family 1: percentile of a only (0.5); family 2: (1 + 1) / 2
+
+
+def test_firm_score_shrinks_small_portfolios_towards_100():
+    cohort = pd.DataFrame({k: 0.0 for k in fs.INGREDIENTS} | {"family_score": [0.9, 0.1, 0.5, 0.5]},
+                          index=[1, 2, 3, 4])
+    owners = pd.DataFrame({"docdb_family_id": [1, 2, 3, 4], "firm": ["X", "Y", "Y", "Y"]})
+    t = fs.firm_scores(cohort, owners, shrinkage=3)
+    assert abs(t.loc["X", "score_raw"] - 180) < 1e-9 and abs(t.loc["X", "score"] - (180 + 300) / 4) < 1e-9
+
+
+def synthetic_sector(n=600, seed=1):
+    """Fake tables with the shapes prepare() returns, to run Step 4 end to end without PATSTAT."""
+    rng = np.random.default_rng(seed)
+    ids = np.arange(1, n + 1)
+    prio = rng.integers(2005, 2026, n)
+    fam = pd.DataFrame({"priority_year": prio, "first_publn_year": prio + rng.integers(1, 3, n)},
+                       index=pd.Index(ids, name="docdb_family_id")).astype(float)
+    groups = [f"H01M{i}" for i in range(15)]
+    fam_cpc = pd.DataFrame([(f, g) for f in ids for g in rng.choice(groups, rng.integers(1, 5), replace=False)],
+                           columns=["docdb_family_id", "code"])
+    offices = ["CN", "EP", "US", "JP", "KR"]
+    national = pd.DataFrame([(f, o, prio[f - 1] + rng.integers(0, 5), rng.choice(["Y", "N"]))
+                             for f in ids for o in rng.choice(offices, rng.integers(1, 4), replace=False)],
+                            columns=["docdb_family_id", "appln_auth", "appln_filing_year", "granted"])
+    fam_firm = pd.DataFrame({"docdb_family_id": ids, "firm": rng.choice([f"FIRM {i}" for i in range(8)], n)})
+    back = pd.DataFrame([(f, c) for f in ids for c in rng.choice(np.arange(10_000, 10_100), rng.integers(0, 6))],
+                        columns=["family", "cited_family"]).drop_duplicates()
+    cited_cpc = pd.DataFrame({"cited_family": np.arange(10_000, 10_100),
+                              "cpc4": rng.choice(["H01M", "H02J", "F03G", "Y02E"], 100)})
+    citing = rng.choice(ids, 3 * n)
+    cited = rng.choice(ids, 3 * n)
+    fwd = pd.DataFrame({"citing_family": citing, "cited_family": cited,
+                        "citing_year": fam.first_publn_year.reindex(citing).to_numpy()})
+    fwd = fwd[fwd.citing_year > fam.first_publn_year.reindex(cited).to_numpy()]
+    words = [f"w{i}" for i in range(60)]
+    texts = pd.Series({f: " ".join(rng.choice(words, 12)) for f in ids})
+    return dict(fam=fam, fam_cpc=fam_cpc, national=national, fam_firm=fam_firm, back=back, cited_cpc=cited_cpc,
+                fwd=fwd, texts=texts)
+
+
+def test_future_score_end_to_end_on_synthetic_data(tmp_path):
+    data = synthetic_sector()
+    cfg = dict(fs.CONFIG, bootstrap=20, text_encoder="tfidf", min_recent_families=2)
+    cohort = fs.score_cohort(data, 2026, cfg, verbose=False)
+    assert len(cohort) and cohort.family_score.between(0, 1).all()
+    firms = fs.firm_scores(cohort, data["fam_firm"], cfg["shrinkage"])
+    assert firms.score.notna().all()
+    fs.robustness(cohort, data["fam_firm"], list(firms.index), cfg)
+
+    fam_table, firm_table = fs.backtest(data, dict(cfg, backtest_freeze_year=2015))
+    assert set(fam_table.outcome) == set(fs.OUTCOMES) and "future_score" in set(fam_table.predictor)
+    assert fam_table.spearman.between(-1, 1).all() and len(firm_table)
+    fs.plot_backtest(fam_table, tmp_path / "bt.png")
+    assert (tmp_path / "bt.png").stat().st_size > 0
