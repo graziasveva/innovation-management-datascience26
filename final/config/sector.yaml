@@ -62,7 +62,9 @@ future_score:                # Step 4 · src/04_future_score.py · every choice 
   # --- from families to firms
   min_recent_families: 3            # a firm needs N recent families to be scored (all-firms table and back-test)
   shrinkage: 3                      # firm quality pulled towards 100 as if it had N extra average families
-  momentum_weight: 0.3              # firm score = 0.7 x quality + 0.3 x 100 x momentum (a firm that stopped filing -> 70)
+  momentum_weight: 0                # firm score = (1 - w) x quality + w x 100 x momentum; 0: in the back-test momentum
+                                    # ANTI-predicted later filings (rho -0.39, 51 firm-years), so it is reported only
+  inactive_gap: 5                  # a firm with no recent family is placed N points below the lowest active firm
   momentum_past_years: 4            # momentum = recent filing rate / rate of the N years before, relative to the sector
   momentum_cap: 3                   # a newcomer's momentum is capped (0 past families would make it infinite)
   # --- back-test (kickoff: "prove it works"): each family scored with the data up to its own publication year T

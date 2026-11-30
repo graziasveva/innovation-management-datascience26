@@ -15,15 +15,18 @@ Ingredients (per family; each one becomes a percentile among the families scored
     text_novelty    1 - mean similarity of the abstract to its k closest earlier sector abstracts
                                                                         (backward half of Kelly et al., 2021)
     family_size     offices where the family is already published      (Harhoff, Scherer & Vopel, 2003)
-    cpc_groups      number of CPC groups: technological scope
+    cpc_groups      number of CPC groups: technological scope          (Lerner, 1994)
+    backward_citations  number of families it cites                    (Harhoff, Scherer & Vopel, 2003)
     Generality needs forward citations: it is not an ingredient, forward citations are an OUTCOME of the back-test.
 
 Family score = weighted mean of the percentiles. The weights are LEARNED: non-negative least squares of the families'
 later outcomes (forward citations, new offices, grant: the influence, globalization and success of Step 3) on the
 ingredients, on the back-test's tuning years only.
-Firm score = 0.7 x quality + 0.3 x 100 x momentum
+Firm score = (1 - w) x quality + w x 100 x momentum, w = `momentum_weight` (0: the back-test found that momentum
+anti-predicts a firm's later filings, so it is reported, not scored)
     quality   mean family score of its recent families, 100 = the average family, shrunk towards 100 for small firms
     momentum  its recent filing rate / its rate in the years before, relative to the sector (0 = stopped filing)
+    A firm with no recent family has no evidence of vision: placed `inactive_gap` points below the lowest active firm.
 
 Back-test (kickoff: "prove it works"): each family first published in T = 2014..2020 is scored with the data
 published up to T only, then compared with its outcomes over T+1..T+5. Weights are learned on T <= 2017 and judged
@@ -60,7 +63,8 @@ from harmonize_firms import firm_of          # psn_name -> firm (same folder; ne
 
 step3 = importlib.import_module("03_present_score")   # same input reader as Step 3 (module name starts with a digit)
 
-INGREDIENTS = ["originality", "recombination", "hot_subfield", "text_novelty", "family_size", "cpc_groups"]
+INGREDIENTS = ["originality", "recombination", "hot_subfield", "text_novelty", "family_size", "cpc_groups",
+               "backward_citations"]
 BASELINES = ["family_size", "cpc_groups", "backward_citations"]   # single indicators from the literature
 OUTCOMES = ["forward_citations", "new_offices", "granted"]
 ROOT = CONFIG_PATH.parents[1]                # final/: the paths in the config are relative to it
@@ -83,6 +87,7 @@ def build_config(path: str | Path = CONFIG_PATH) -> dict:
         **{k: f[k] for k in ["publication_years", "data_cutoff", "completeness_lag", "keep_ipr", "weights",
                              "cpc_level", "min_cited", "hot_window", "min_group_families", "text_encoder",
                              "text_lookback", "text_top_k", "min_recent_families", "shrinkage", "momentum_weight",
+                             "inactive_gap",
                              "momentum_past_years", "momentum_cap", "backtest_years", "tune_last_year",
                              "backtest_outcome_years", "bootstrap"]},
     )
@@ -426,7 +431,8 @@ def momentum(fam_firm: pd.DataFrame, first_publn_year: pd.Series, cutoff: int, r
 def firm_table(cohort: pd.DataFrame, data: dict, cutoff: int, cfg=CONFIG, beta: float | None = None,
                shrink: float | None = None) -> pd.DataFrame:
     """Every firm of the sector: quality (from `cohort`), momentum at `cutoff`, and the future score
-    (1 - beta) x quality + beta x 100 x momentum. No recent family: quality unknown (100), momentum 0."""
+    (1 - beta) x quality + beta x 100 x momentum. A firm with no recent family has no evidence of vision: it is placed
+    `inactive_gap` points below the lowest active firm (flag `active` = False)."""
     beta = cfg["momentum_weight"] if beta is None else beta
     shrink = cfg["shrinkage"] if shrink is None else shrink
     q = firm_scores(cohort, data["fam_firm"], shrink)
@@ -435,7 +441,9 @@ def firm_table(cohort: pd.DataFrame, data: dict, cutoff: int, cfg=CONFIG, beta: 
     t = m.join(q, how="outer")
     t["recent_families"] = t.recent_families.fillna(0)
     t["momentum"] = t.momentum.fillna(0)
-    t["score"] = (1 - beta) * t.quality.fillna(100) + beta * 100 * t.momentum
+    t["active"] = t.recent_families > 0
+    t["score"] = ((1 - beta) * t.quality + beta * 100 * t.momentum).where(t.active)
+    t["score"] = t.score.fillna(t.score.min() - cfg["inactive_gap"])
     return t
 
 
@@ -560,7 +568,7 @@ def backtest(data: dict, cfg=CONFIG) -> dict:
     panel["future_score"] = panel.family_score
 
     test = panel[panel.cohort > tune]
-    candidates = [k for k in INGREDIENTS + ["backward_citations"] if test[k].nunique() > 1]
+    candidates = [k for k in INGREDIENTS if test[k].nunique() > 1]
     predictors = ["future_score"] + candidates
     tables = [
         correlation_table(test, predictors, OUTCOMES, cfg["bootstrap"]).assign(level="family", sample="test"),
@@ -662,8 +670,9 @@ def robustness(cohort: pd.DataFrame, data: dict, firms: list[str], weights: dict
         if len(weights) > 1:
             out[f"without {k}"] = ranks({j: v for j, v in weights.items() if j != k})
     out["equal weights"] = ranks({k: 1.0 for k in INGREDIENTS if cohort[k].nunique() > 1})
-    out["no momentum"] = ranks(weights, beta=0.0)
-    out["momentum weight 0.5"] = ranks(weights, beta=0.5)
+    for beta in [0.0, 0.3, 0.5]:
+        if beta != cfg["momentum_weight"]:
+            out[f"momentum weight {beta}"] = ranks(weights, beta=beta)
     out["no shrinkage"] = ranks(weights, shrink=0.0)
     out = pd.DataFrame(out)
     print("Spearman correlation with our ranking (1 = same order):")
@@ -710,7 +719,11 @@ def main(cfg=CONFIG, run_backtest: bool = True):
 
     short = everyone.reindex(firms)
     short.index.name = "firm"
-    short["score"] = short.score.fillna((1 - cfg["momentum_weight"]) * 100)     # firm not found: no recent family
+    short["score"] = short.score.fillna(everyone.score.min())     # firm not found at all: as an inactive firm
+    short["active"] = short.active.fillna(False).astype(bool)
+    if (~short.active).any():
+        print(f"No family published in {cutoff - cfg['publication_years'] + 1}-{cutoff}, placed below every active "
+              f"firm: {list(short.index[~short.active])}")
     short["rank"] = rank_desc(short.score).astype(int)
     short = short.sort_values("rank")
     visible = everyone[enough].copy()

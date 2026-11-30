@@ -185,4 +185,6 @@ def test_future_score_end_to_end_on_synthetic_data(tmp_path):
     assert len(cohort) and cohort.family_score.between(0, 1).all()
     firms = fs.firm_table(cohort, data, 2026, cfg)
     assert firms.score.notna().all() and (firms.loc[firms.recent_families == 0, "momentum"] == 0).all()
+    if (~firms.active).any():                                    # inactive firms rank below every active one
+        assert firms.score[~firms.active].max() < firms.score[firms.active].min()
     fs.robustness(cohort, data, list(firms.index[firms.recent_families > 0]), bt["weights"], 2026, cfg)
