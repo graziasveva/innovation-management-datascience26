@@ -461,7 +461,11 @@ def backtest(data: dict, cfg=CONFIG) -> tuple[pd.DataFrame, pd.DataFrame]:
     df = cohort.join(family_outcomes(data, cohort.index, T, H)).rename(columns={"family_score": "future_score"})
     # forward citations relative to the same publication year (two cohorts with different exposure)
     df["forward_citations"] = df.forward_citations / df.groupby("first_publn_year").forward_citations.transform("mean")
-    predictors = ["future_score"] + [k for k in INGREDIENTS if df[k].notna().any()] + BASELINES
+    candidates = [k for k in INGREDIENTS + BASELINES if df[k].notna().any()]
+    constant = [k for k in candidates if df[k].nunique() < 2]
+    if constant:
+        print("Same value for every family at T, no correlation to measure (left out):", constant)
+    predictors = ["future_score"] + [k for k in candidates if k not in constant]
     fam_table = spearman_table(df, predictors, OUTCOMES, cfg["bootstrap"]).assign(level="family")
 
     # firms: score at T vs their later activity in the sector and the impact of these families

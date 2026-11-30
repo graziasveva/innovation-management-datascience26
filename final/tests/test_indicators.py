@@ -134,7 +134,7 @@ def synthetic_sector(n=600, seed=1):
     prio = rng.integers(2005, 2026, n)
     fam = pd.DataFrame({"priority_year": prio, "first_publn_year": prio + rng.integers(1, 3, n)},
                        index=pd.Index(ids, name="docdb_family_id")).astype(float)
-    groups = [f"H01M{i}" for i in range(15)]
+    groups = [f"H01M{i}" for i in range(60)]          # enough groups that some pairs are still new in 2014-2015
     fam_cpc = pd.DataFrame([(f, g) for f in ids for g in rng.choice(groups, rng.integers(1, 5), replace=False)],
                            columns=["docdb_family_id", "code"])
     offices = ["CN", "EP", "US", "JP", "KR"]
