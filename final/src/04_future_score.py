@@ -606,28 +606,35 @@ def verdict(table: pd.DataFrame) -> None:
               f" · top-10% lift {s.loc['future_score', 'top10_lift']:.2f}")
 
 
-def plot_backtest(table: pd.DataFrame, path: Path) -> None:
-    """Spearman correlation (dot) and 95% interval (line) of each predictor with each outcome, test years;
-    ours highlighted."""
+def plot_backtest(table: pd.DataFrame, path: Path, weights: pd.Series | None = None, subtitle: str | None = None) -> None:
+    """Spearman correlation (dot) and 95% interval (line) of each predictor with each outcome, test years; ours
+    highlighted, with a reference line at its value so "beats / ties / trails" reads at a glance. Labels carry the
+    learned weight of each ingredient (w 0 = left out of the score)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     table = table[(table.level == "family") & (table["sample"] == "test")]
-    ink, muted, grid, ours_c, other_c = "#191919", "#666666", "#e5e5e5", "#257de0", "#8c8c8c"
+    ink, muted, grid, ours_c, ours_light, other_c = "#191919", "#666666", "#e5e5e5", "#257de0", "#a8c9f0", "#8c8c8c"
     titles = {"forward_citations": "Forward citations (5 y)", "new_offices": "New offices in the family",
               "granted": "Granted"}
-    kinds = table.drop_duplicates("predictor").set_index("predictor").kind
-    preds = list(kinds.index)[::-1]
-    labels = [p.replace("_", " ") + (" (baseline)" if kinds[p] == "baseline" else "") for p in preds]
-    fig, axes = plt.subplots(1, len(OUTCOMES), figsize=(11, 0.42 * len(preds) + 1.5), sharey=True)
+    preds = list(table.drop_duplicates("predictor").predictor)[::-1]
+
+    def label(p):
+        name = p.replace("_", " ")
+        if p == "future_score" or weights is None or p not in weights.index:
+            return name
+        return f"{name} · w {weights[p]:.2f}"
+
+    fig, axes = plt.subplots(1, len(OUTCOMES), figsize=(11, 0.42 * len(preds) + 1.9), sharey=True)
     for ax, o in zip(np.atleast_1d(axes), OUTCOMES):
         t = table[table.outcome == o].set_index("predictor").reindex(preds)
         y = np.arange(len(preds))
         colors = [ours_c if p == "future_score" else other_c for p in preds]
-        ax.hlines(y, t.ci_low, t.ci_high, colors=colors, linewidth=2)
-        ax.scatter(t.spearman, y, s=64, color=colors, zorder=3, edgecolors="white", linewidths=2)
-        ax.axvline(0, color=muted, linewidth=1)
+        ax.axvline(t.loc["future_score", "spearman"], color=ours_light, linewidth=1.2, linestyle="--", zorder=1)
+        ax.axvline(0, color=muted, linewidth=1, zorder=1)
+        ax.hlines(y, t.ci_low, t.ci_high, colors=colors, linewidth=2, zorder=2)
+        ax.scatter(t.spearman, y, s=56, color=colors, zorder=3, edgecolors="white", linewidths=1)
         ax.set_title(titles[o], fontsize=10, color=ink, loc="left")
         ax.grid(axis="x", color=grid, linewidth=0.8)
         ax.set_axisbelow(True)
@@ -637,11 +644,13 @@ def plot_backtest(table: pd.DataFrame, path: Path) -> None:
         ax.set_xlabel("Spearman correlation (within year)", fontsize=9, color=muted)
     ax0 = np.atleast_1d(axes)[0]
     ax0.set_yticks(np.arange(len(preds)))
-    ax0.set_yticklabels(labels, color=ink)
+    ax0.set_yticklabels([label(p) for p in preds], color=ink)
     ax0.get_yticklabels()[preds.index("future_score")].set_fontweight("bold")
-    fig.suptitle("Back-test on unseen years: does the future score predict what happened next?", x=0.01, ha="left",
-                 fontsize=12, color=ink)
-    fig.tight_layout()
+    fig.suptitle("Back-test on unseen years: does the future score predict what happened next?", x=0.01, y=0.99,
+                 ha="left", fontsize=12, color=ink)
+    if subtitle:
+        fig.text(0.01, 0.925, subtitle, ha="left", fontsize=9, color=muted)
+    fig.tight_layout(rect=(0, 0, 1, 0.92 if subtitle else 0.96))
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=200)
     plt.close(fig)
@@ -649,11 +658,13 @@ def plot_backtest(table: pd.DataFrame, path: Path) -> None:
 
 # --------------------------------------------------------------------------- 6. firms to score, robustness
 def shortlist(by_size: pd.Index, cfg=CONFIG) -> list[str]:
-    """The firms of Step 3 (same y-axis and x-axis firms); else the Step 2 shortlist; else the largest recent ones."""
-    if Path(cfg["present_csv"]).exists():
-        return pd.read_csv(cfg["present_csv"]).firm.astype(str).tolist()
+    """The quadrant's firm list (config `present_score.firms_csv`, shared with Step 3); else the firms Step 3 scored;
+    else the largest recent ones. The list comes first: Step 3 drops the firms with no family in its window (newcomers),
+    and those are exactly the Visionaries the future score is for."""
     if cfg["firms_csv"] and Path(cfg["firms_csv"]).exists():
         return list(dict.fromkeys(firm_of(n) for n in pd.read_csv(cfg["firms_csv"]).firm.astype(str).str.strip()))
+    if Path(cfg["present_csv"]).exists():
+        return pd.read_csv(cfg["present_csv"]).firm.astype(str).tolist()
     print(f"No Step 3 scores ({cfg['present_csv']}): scoring the {cfg['n_firms']} firms with most recent families")
     return list(by_size[:cfg["n_firms"]])
 
@@ -700,7 +711,11 @@ def main(cfg=CONFIG, run_backtest: bool = True):
         weights = bt["weights"]
         bt["table"].round(4).to_csv(out.with_name(out.stem + "_backtest.csv"), index=False)
         bt["weights_table"].round(4).to_csv(out.with_name(out.stem + "_weights.csv"), index_label="ingredient")
-        plot_backtest(bt["table"], Path(cfg["figure"]))
+        n_test = (bt["panel"].cohort > cfg["tune_last_year"]).sum()
+        subtitle = (f"Test years {cfg['tune_last_year'] + 1}-{cfg['backtest_years'][1]} · {n_test:,} families · "
+                    f"weights learned on {cfg['backtest_years'][0]}-{cfg['tune_last_year']} · "
+                    f"dashed line = future score · w = learned weight · 95% bootstrap intervals")
+        plot_backtest(bt["table"], Path(cfg["figure"]), bt["weights_table"].weight, subtitle)
         print(f"Back-test tables next to {out}, figure {cfg['figure']}")
     elif cfg["weights"] == "learned":
         print("No back-test, so no learned weights: equal weights.")
@@ -717,6 +732,9 @@ def main(cfg=CONFIG, run_backtest: bool = True):
     enough = everyone.recent_families >= cfg["min_recent_families"]
     firms = shortlist(everyone.index[enough], cfg)
 
+    missing = [f for f in firms if f not in everyone.index]
+    if missing:
+        print("Not found among the sector's applicants (check the label against outputs/tables/firm_list.csv):", missing)
     short = everyone.reindex(firms)
     short.index.name = "firm"
     short["score"] = short.score.fillna(everyone.score.min())     # firm not found at all: as an inactive firm

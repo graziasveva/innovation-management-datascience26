@@ -27,7 +27,8 @@ competition:                 # Step 2 (shortlist rule, also used by Step 3 while
   min_families: 5            # a firm needs at least this many families in the window to be scored (10 left only 6 firms)
 
 present_score:               # Step 3 · src/03_present_score.py · every choice explained in docs/03_present_score.md
-  firms_csv: outputs/tables/firms_to_score.csv   # Step 2 shortlist; while it does not exist: the largest portfolios
+  firms_csv: config/firms_to_score.csv   # the quadrant's firms, shared by Steps 3-5 (column firm; group and why explain
+                                         # each pick): active and exited Step 3 incumbents + the 5 best Step 4 Visionaries
   output_csv: outputs/tables/present_scores.csv  # the scores; present_scores_robustness.csv is written next to it
   window: [2010, 2019]       # priority years scored: old enough to be decided and cited (2018 covered only 13 % of families)
   last_citation_year: 2025   # last complete year of citations in the PATSTAT edition

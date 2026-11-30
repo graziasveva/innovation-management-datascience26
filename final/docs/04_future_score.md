@@ -18,7 +18,7 @@ The future score ranks firms by how strong their technology is likely to be tomo
    - **Quality**: the mean family score of the firm's recent families (first published in the last 2 years). 100 = the average recent family. It is shrunk towards 100, `(n × raw + k × 100)/(n + k)` with `k = shrinkage`, so a firm with 2 lucky families cannot top the ranking.
    - **Momentum** (reported, weight 0): the firm's recent filing rate against the rate expected from its own previous 4 years, grown at the sector's pace: `(r + 0.5)/(p × g + 0.5)`. Here `r` and `p` are families per year, and `g` is the sector's growth between the two windows. 1 means the firm keeps pace with the sector. 0 means **no recent family**: the firm has stopped filing in the sector. Newcomers are capped at 3.
    - A firm with no recent family has no evidence of vision: it is placed `inactive_gap` (5) points below the lowest active firm of the sector and flagged `active = False`.
-6. **Who is scored.** The firms of Step 3, so both axes of the quadrant cover the same firms. A second table scores **every firm** with at least `min_recent_families` recent families. Firms outside the Step 3 shortlist with a high future score are candidate **Visionaries**: young or small firms that the present score cannot see (client question 3).
+6. **Who is scored.** The quadrant's firm list, `config/firms_to_score.csv`, which Step 3 reads too. It holds the Step 3 incumbents still filing, the three largest that stopped filing, and the 5 best-scored Visionaries of the first full run. Newcomers with no family in Step 3's window (2010–2019) get no present score from Step 3: Step 5 places them at the bottom of the present axis. A second table scores **every firm** with at least `min_recent_families` recent families. Firms outside the Step 3 shortlist with a high future score are candidate **Visionaries**: young or small firms that the present score cannot see (client question 3).
 7. **Robustness.** The shortlist ranking is recomputed under other choices and compared with ours (Spearman): without each ingredient, with equal weights, with momentum weighted 0.3 and 0.5, and without shrinkage.
 
 ## The seven ingredients
@@ -72,6 +72,22 @@ The future score ranks firms by how strong their technology is likely to be tomo
 - **Weights learned on 2014–2017 (433 families).** CPC groups 0.66, recombination 0.13, family size 0.11, originality 0.10, hot subfield 0, text novelty 0. The two "novelty" signals had negative correlations with the outcomes already on the tuning years: in this sector, entering fast-growing CPC groups and unusual wording do not predict later citations, grants or new offices.
 - **Families (713).** The future score correlates 0.13 with forward citations, 0.10 with grant and 0.42 with new offices. Top-10% lift: 1.28 and 5.2. It does **not** beat the best single baseline: CPC groups on citations (difference [−0.04, −0.01]); backward citations on new offices (ns) and grant (0.29; difference [−0.28, −0.11]). Backward citations was not yet an ingredient, so it has been added.
 - **Firms (51 firm-years).** Momentum correlated **−0.39** with the firm's later filings, while volume correlated +0.54. Firms with a burst of filings, mostly small newcomers at the cap, file less afterwards: regression to the mean. Momentum was dominating today's ranking (without it, Spearman 0.15 with ours), so its weight was set to 0.
+
+### Final run (seven ingredients, momentum not scored) · the numbers for the deck
+
+- **Weights learned on 2014–2017 (433 families):** backward citations 0.47, CPC groups 0.38, originality 0.10, recombination 0.05; family size, hot subfield and text novelty 0.
+- **Test years 2018–2020 (713 families), Spearman within year:**
+
+| Outcome | Future score | Best single baseline | Difference ours − baseline, 95% | Top-10% lift |
+|---|---|---|---|---|
+| New offices | 0.48 | backward citations 0.44 | [+0.01, +0.06]: **better** | 7.3 |
+| Forward citations | 0.15 | CPC groups 0.15 | [−0.06, +0.05]: same | 1.6 |
+| Granted | 0.24 | backward citations 0.29 | [−0.10, −0.01]: worse | 1.4 |
+
+- **Firms (51 firm-years):** the future score does not predict the firm's later citations (0.02) or filings (−0.19); volume does (+0.54 with later filings). The x-axis therefore reads "the firm's recent inventions look valuable", not "the firm will grow".
+- **Robustness:** dropping any single ingredient leaves the shortlist ranking unchanged (Spearman ≥ 0.99); momentum weighted 0.3 or 0.5 would change it (0.84, 0.82).
+- **Office bias:** backward citations and CPC codes are richer for families examined at the EPO or USPTO, so firms filing abroad score higher than CN-only applicants (e.g. Guizhou Power Grid: 0 backward citations). Within-year ranks do not remove this.
+- **Thin evidence at the top:** three of the four best-scored shortlisted firms have 1–2 recent families. Show recent families as bubble size in the quadrant.
 
 ### Limits of the back-test (to state in the deck)
 

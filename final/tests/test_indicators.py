@@ -178,7 +178,7 @@ def test_future_score_end_to_end_on_synthetic_data(tmp_path):
     assert set(t.outcome) >= set(fs.OUTCOMES) and "future_score" in set(t.predictor)
     assert t.spearman.dropna().between(-1, 1).all() and (t.level == "firm").any()
     assert abs(bt["weights_table"].weight.sum() - 1) < 1e-9 and (bt["weights_table"].weight >= 0).all()
-    fs.plot_backtest(t, tmp_path / "bt.png")
+    fs.plot_backtest(t, tmp_path / "bt.png", bt["weights_table"].weight, "test subtitle")
     assert (tmp_path / "bt.png").stat().st_size > 0
 
     cohort = fs.score_cohort(data, 2026, cfg, weights=bt["weights"], verbose=False)
