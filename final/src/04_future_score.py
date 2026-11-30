@@ -5,40 +5,46 @@ Team 27 · Utility-scale energy storage · client Enel
 Grants and citations do not exist yet for recent filings, so the families first published in the last
 `publication_years` years are scored with signals visible on the day they are published.
 
-Ingredients (per family; each one becomes a percentile among the sector's recent families)
+Ingredients (per family; each one becomes a percentile among the families scored together)
     originality     1 - sum of squared shares over the CPC subclasses of the families it cites, with the
                     small-sample correction N/(N-1)                    (Trajtenberg et al., 1997; Hall et al., 2001)
-    recombination   pairs of CPC groups never seen together in an earlier family of the sector
+    recombination   share of its pairs of CPC groups never seen together in an earlier sector family
                                                                         (Fleming, 2001; Verhoeven et al., 2016)
     hot_subfield    relative growth of the family's hottest CPC group, measured on complete years only
                                                                         (course construct, tutorial of 9 Nov)
     text_novelty    1 - mean similarity of the abstract to its k closest earlier sector abstracts
                                                                         (backward half of Kelly et al., 2021)
+    family_size     offices where the family is already published      (Harhoff, Scherer & Vopel, 2003)
+    cpc_groups      number of CPC groups: technological scope
     Generality needs forward citations: it is not an ingredient, forward citations are an OUTCOME of the back-test.
 
-Family score = weighted mean of the available percentiles. Firm score = mean over its recent families,
-100 = the average recent family of the sector, pulled towards 100 for firms with few families (`shrinkage`).
+Family score = weighted mean of the percentiles. The weights are LEARNED: non-negative least squares of the families'
+later outcomes (forward citations, new offices, grant: the influence, globalization and success of Step 3) on the
+ingredients, on the back-test's tuning years only.
+Firm score = 0.7 x quality + 0.3 x 100 x momentum
+    quality   mean family score of its recent families, 100 = the average family, shrunk towards 100 for small firms
+    momentum  its recent filing rate / its rate in the years before, relative to the sector (0 = stopped filing)
 
-Back-test (kickoff: "prove it works")
-    freeze time at T (`backtest_freeze_year`): the same algorithm, with the families published up to T only;
-    outcomes over T+1..T+N: forward citations, new offices in the family, grant; per firm also its later filings;
-    compared with the baselines family size, backward citations and number of CPC groups (and each ingredient alone).
+Back-test (kickoff: "prove it works"): each family first published in T = 2014..2020 is scored with the data
+published up to T only, then compared with its outcomes over T+1..T+5. Weights are learned on T <= 2017 and judged
+on T = 2018-2020; baselines: family size, CPC groups, backward citations (and every ingredient alone).
+At firm level: score at T vs the firm's later filings and citations, baseline volume (Ernst, 1998).
 
 Input   data/families.csv (Step 0) · outputs/tables/present_scores.csv (Step 3: the firms to score)
         config/sector.yaml (sections patstat, future_score) · src/harmonize_firms.py (firm_of)
         PATSTAT (TIP): tls201 (families, dates, offices, grants), tls224 (CPC), tls206 + tls207 (applicants),
                        tls228 (family citations, both directions), tls203 (English abstracts)
-Output  outputs/tables/future_scores.csv                 shortlisted firms: ingredients, score, rank
-        outputs/tables/future_scores_all.csv             every firm with enough recent families (emerging players)
-        outputs/tables/future_scores_robustness.csv      rank of the shortlist without each ingredient
-        outputs/tables/future_scores_backtest.csv        correlation of each predictor with each outcome, with CIs
-        outputs/tables/future_scores_backtest_firms.csv  the same at firm level
+Output  outputs/tables/future_scores.csv              shortlisted firms: ingredients, quality, momentum, score, rank
+        outputs/tables/future_scores_all.csv          every firm with enough recent families (emerging players)
+        outputs/tables/future_scores_robustness.csv   rank of the shortlist under other choices
+        outputs/tables/future_scores_weights.csv      learned weights
+        outputs/tables/future_scores_backtest.csv     correlation of each predictor with each outcome, with CIs
         outputs/figures/step4_backtest.png
 
 Runs on TIP (needs `epo.tipdata`). Every choice is explained in docs/04_future_score.md.
 
     python src/04_future_score.py                         # parameters from config/sector.yaml
-    python src/04_future_score.py --encoder graziasveva93/sbert-adapt-ub --freeze-year 2014   # one-off experiment
+    python src/04_future_score.py --weights equal --encoder graziasveva93/sbert-adapt-ub   # one-off experiment
 """
 from __future__ import annotations
 
@@ -54,8 +60,8 @@ from harmonize_firms import firm_of          # psn_name -> firm (same folder; ne
 
 step3 = importlib.import_module("03_present_score")   # same input reader as Step 3 (module name starts with a digit)
 
-INGREDIENTS = ["originality", "recombination", "hot_subfield", "text_novelty"]
-BASELINES = ["family_size", "backward_citations", "cpc_groups"]
+INGREDIENTS = ["originality", "recombination", "hot_subfield", "text_novelty", "family_size", "cpc_groups"]
+BASELINES = ["family_size", "cpc_groups", "backward_citations"]   # single indicators from the literature
 OUTCOMES = ["forward_citations", "new_offices", "granted"]
 ROOT = CONFIG_PATH.parents[1]                # final/: the paths in the config are relative to it
 
@@ -76,8 +82,9 @@ def build_config(path: str | Path = CONFIG_PATH) -> dict:
         n_firms=comp["n_firms_to_score"],
         **{k: f[k] for k in ["publication_years", "data_cutoff", "completeness_lag", "keep_ipr", "weights",
                              "cpc_level", "min_cited", "hot_window", "min_group_families", "text_encoder",
-                             "text_lookback", "text_top_k", "min_recent_families", "shrinkage",
-                             "backtest_freeze_year", "backtest_outcome_years", "bootstrap"]},
+                             "text_lookback", "text_top_k", "min_recent_families", "shrinkage", "momentum_weight",
+                             "momentum_past_years", "momentum_cap", "backtest_years", "tune_last_year",
+                             "backtest_outcome_years", "bootstrap"]},
     )
 
 
@@ -237,16 +244,23 @@ def code_pairs(fam_cpc: pd.DataFrame) -> pd.DataFrame:
     return p[p.code_a < p.code_b].rename(columns={"code_a": "a", "code_b": "b"})
 
 
-def recombination(fam_cpc: pd.DataFrame, priority_year: pd.Series, known, focal) -> pd.Series:
-    """Pairs of CPC codes of each focal family never seen together in a sector family with an EARLIER priority year,
-    among the families known at the cutoff (first-time combinations: Fleming, 2001; Verhoeven et al., 2016).
-    Same-year families do not count as earlier. A family with one code cannot recombine: 0."""
+
+
+def recombination(fam_cpc: pd.DataFrame, priority_year: pd.Series, known, focal) -> pd.DataFrame:
+    """Per focal family: `new_pairs`, the pairs of its CPC codes never seen together in a sector family with an
+    EARLIER priority year, among the families known at the cutoff (first-time combinations: Fleming, 2001;
+    Verhoeven et al., 2016); and `recombination`, the SHARE of its pairs that are new. The count grows with the
+    number of codes (scope, a baseline of its own); the share does not. Same-year families do not count as earlier.
+    A family with one code has no pair: 0."""
     focal = pd.Index(focal)
     pairs = code_pairs(fam_cpc[fam_cpc.docdb_family_id.isin(known)])
     pairs = pairs.assign(year=pairs.docdb_family_id.map(priority_year)).dropna(subset=["year"])
     first = pairs.groupby(["a", "b"]).year.min().rename("first_year")
     f = pairs[pairs.docdb_family_id.isin(focal)].join(first, on=["a", "b"])
-    return f[f.first_year >= f.year].groupby("docdb_family_id").size().reindex(focal, fill_value=0).astype(float)
+    g = f.assign(new=(f.first_year >= f.year).astype(float)).groupby("docdb_family_id").new
+    out = pd.DataFrame({"new_pairs": g.sum(), "pairs": g.size()}).reindex(focal, fill_value=0).astype(float)
+    out["recombination"] = (out.new_pairs / out.pairs.where(out.pairs > 0)).fillna(0.0)
+    return out[["new_pairs", "recombination"]]
 
 
 def hot_subfield(fam_cpc: pd.DataFrame, priority_year: pd.Series, known, focal, last_complete: int,
@@ -269,6 +283,8 @@ def hot_subfield(fam_cpc: pd.DataFrame, priority_year: pd.Series, known, focal, 
     return f.assign(growth=f.code.map(growth)).groupby("docdb_family_id").growth.max().reindex(focal)
 
 
+
+
 def encode(texts: list[str], encoder: str):
     """Rows of unit length: TF-IDF (fitted on these texts only) or a sentence-transformers model."""
     if encoder == "tfidf":
@@ -279,23 +295,37 @@ def encode(texts: list[str], encoder: str):
                                                show_progress_bar=True)
 
 
+_EMBEDDINGS: dict = {}
+
+
+def text_vectors(texts: pd.Series, pool_index: pd.Index, encoder: str):
+    """Vectors of the pool's abstracts. TF-IDF is refitted on the pool, i.e. on the words known at the cutoff;
+    a sentence-transformers model is fixed, so every abstract is encoded once and reused across cutoffs."""
+    if encoder == "tfidf":
+        return encode(texts.loc[pool_index].tolist(), encoder)
+    key = (encoder, id(texts))
+    if key not in _EMBEDDINGS:
+        _EMBEDDINGS[key] = pd.DataFrame(encode(texts.tolist(), encoder), index=texts.index)
+    return _EMBEDDINGS[key].loc[pool_index].to_numpy()
+
+
 def text_novelty(texts: pd.Series, priority_year: pd.Series, known, focal, lookback: int = 5, top_k: int = 5,
                  encoder: str = "tfidf") -> pd.Series:
     """1 - mean cosine similarity of each focal abstract to its `top_k` most similar sector abstracts with priority
-    in the `lookback` years before (backward similarity of Kelly et al., 2021). The encoder only sees the families
-    known at the cutoff. No English abstract, or fewer than top_k earlier ones: missing."""
+    in the `lookback` years before (backward similarity of Kelly et al., 2021). Only the families known at the cutoff
+    are used. No English abstract, or fewer than top_k earlier ones: missing."""
     focal = pd.Index(focal)
     out = pd.Series(np.nan, index=focal)
     pool = texts[texts.index.isin(known)]
     pool = pool[pool.index.map(priority_year).notna()]
     if len(pool) <= top_k:
         return out
-    X = encode(pool.tolist(), encoder)
+    X = text_vectors(texts, pool.index, encoder)
     years = pool.index.map(priority_year).to_numpy()
     row = pd.Series(np.arange(len(pool)), index=pool.index)
-    have = focal[focal.isin(pool.index)]
-    for y in np.unique(years[row[have].to_numpy()]):
-        idx = row[have][years[row[have].to_numpy()] == y]
+    have = row[focal[focal.isin(pool.index)]]
+    for y in np.unique(years[have.to_numpy()]):
+        idx = have[years[have.to_numpy()] == y]
         prior = np.where((years >= y - lookback) & (years < y))[0]
         if len(prior) < top_k:
             continue
@@ -306,202 +336,283 @@ def text_novelty(texts: pd.Series, priority_year: pd.Series, known, focal, lookb
     return out
 
 
-# --------------------------------------------------------------------------- 4. one score
-def family_scores(ing: pd.DataFrame, weights: dict) -> pd.Series:
-    """Each ingredient as a percentile among the scored families (0-1, ties averaged), then the weighted mean of the
-    available ones: a family without an abstract is scored on the other ingredients."""
-    w = pd.Series(weights, dtype=float)
-    w = w[w > 0]
-    p = ing[w.index].rank(pct=True)
-    return (p.fillna(0) * w).sum(axis=1) / (p.notna() * w).sum(axis=1)
+def offices_published(national: pd.DataFrame, focal, year: int) -> pd.Series:
+    """Distinct national offices where each family has an application published by `year`."""
+    focal = pd.Index(focal)
+    nat = national[national.docdb_family_id.isin(focal) & (national.earliest_publn_year <= year)]
+    return nat.groupby("docdb_family_id").appln_auth.nunique().reindex(focal, fill_value=0).astype(float)
 
 
-def firm_scores(cohort: pd.DataFrame, fam_firm: pd.DataFrame, shrinkage: float) -> pd.DataFrame:
-    """One row per firm with recent families: mean of each ingredient, share of families with a new CPC pair, and the
-    score (100 = average recent family of the sector, shrunk towards 100 with weight `shrinkage`)."""
-    df = fam_firm.merge(cohort, left_on="docdb_family_id", right_index=True)
-    g = df.groupby("firm")
-    t = pd.DataFrame({"recent_families": g.docdb_family_id.nunique()})
-    for k in INGREDIENTS:
-        t[k] = g[k].mean()
-    t["share_new_pair"] = g.recombination.apply(lambda s: (s > 0).mean())
-    t["score_raw"] = 100 * g.family_score.mean() / cohort.family_score.mean()
-    n = t.recent_families
-    t["score"] = (n * t.score_raw + shrinkage * 100) / (n + shrinkage)
-    return t
-
-
-def score_cohort(data: dict, cutoff: int, cfg=CONFIG, verbose: bool = True) -> pd.DataFrame:
-    """The families first published in the last `publication_years` years up to `cutoff`, with every ingredient and
-    the family score, computed from the families published up to `cutoff` only."""
+# --------------------------------------------------------------------------- 4. scores
+def score_cohort(data: dict, cutoff: int, cfg=CONFIG, n_years: int | None = None, weights: dict | None = None,
+                 verbose: bool = True) -> pd.DataFrame:
+    """The families first published in the last `n_years` years up to `cutoff`, with every ingredient (and the family
+    score if `weights` are given), computed from the families published up to `cutoff` only."""
+    n_years = n_years or cfg["publication_years"]
     fam = data["fam"]
     known = fam.index[fam.first_publn_year <= cutoff]
-    focal = fam.index[fam.first_publn_year.between(cutoff - cfg["publication_years"] + 1, cutoff)]
+    focal = fam.index[fam.first_publn_year.between(cutoff - n_years + 1, cutoff)]
     py = fam.priority_year
     last_complete = cutoff - cfg["completeness_lag"]
 
     ing = pd.DataFrame(index=focal)
     ing["originality"] = originality(data["back"], data["cited_cpc"], focal, cfg["min_cited"])
-    ing["recombination"] = recombination(data["fam_cpc"], py, known, focal)
+    ing = ing.join(recombination(data["fam_cpc"], py, known, focal))
     ing["hot_subfield"] = hot_subfield(data["fam_cpc"], py, known, focal, last_complete,
                                        cfg["hot_window"], cfg["min_group_families"])
-    weights = dict(cfg["weights"])
-    if cfg["text_encoder"] and weights.get("text_novelty", 0) > 0:
-        ing["text_novelty"] = text_novelty(data["texts"], py, known, focal, cfg["text_lookback"], cfg["text_top_k"],
-                                           cfg["text_encoder"])
-    else:
-        ing["text_novelty"] = np.nan
-        weights["text_novelty"] = 0
-    ing["family_score"] = family_scores(ing, weights)
+    ing["text_novelty"] = text_novelty(data["texts"], py, known, focal, cfg["text_lookback"], cfg["text_top_k"],
+                                       cfg["text_encoder"]) if cfg["text_encoder"] else np.nan
+    ing["family_size"] = offices_published(data["national"], focal, cutoff).clip(lower=1)
+    fc = data["fam_cpc"]
+    ing["cpc_groups"] = fc[fc.docdb_family_id.isin(focal)].groupby("docdb_family_id").size() \
+        .reindex(focal, fill_value=0).astype(float)
+    b = data["back"]
+    ing["backward_citations"] = b[b.family.isin(focal)].groupby("family").size().reindex(focal, fill_value=0) \
+        .astype(float)
     ing["priority_year"] = py.reindex(focal)
     ing["first_publn_year"] = fam.first_publn_year.reindex(focal)
+    ing["cohort"] = cutoff
+    if weights is not None:
+        ing["family_score"] = family_scores(ing, weights)
 
     if verbose:
-        print(f"\nCutoff {cutoff}: {len(focal):,} families first published in "
-              f"{cutoff - cfg['publication_years'] + 1}-{cutoff}, prior art = {len(known):,} families; "
-              f"hot subfields measured on priority years up to {last_complete}")
-        cov = ing[INGREDIENTS].notna().mean().map("{:.0%}".format)
-        print("Families with each ingredient:", cov.to_dict())
+        print(f"\nCutoff {cutoff}: {len(focal):,} families first published in {cutoff - n_years + 1}-{cutoff}, "
+              f"prior art = {len(known):,} families; hot subfields measured on priority years up to {last_complete}")
+        print("Families with each ingredient:", ing[INGREDIENTS].notna().mean().map("{:.0%}".format).to_dict())
     return ing
 
 
-# --------------------------------------------------------------------------- 5. firms to score
-def shortlist(all_firms: pd.Index, cfg=CONFIG) -> list[str]:
-    """The firms of Step 3 (same y-axis and x-axis firms); else the Step 2 shortlist; else the largest recent ones."""
-    if Path(cfg["present_csv"]).exists():
-        return pd.read_csv(cfg["present_csv"]).firm.astype(str).tolist()
-    if cfg["firms_csv"] and Path(cfg["firms_csv"]).exists():
-        return list(dict.fromkeys(firm_of(n) for n in pd.read_csv(cfg["firms_csv"]).firm.astype(str).str.strip()))
-    print(f"No Step 3 scores ({cfg['present_csv']}): scoring the {cfg['n_firms']} firms with most recent families")
-    return list(all_firms[:cfg["n_firms"]])
+def family_scores(ing: pd.DataFrame, weights: dict, by: str | None = None) -> pd.Series:
+    """Each ingredient as a percentile (0-1, ties averaged) among the families scored together (within `by` if
+    given), then the weighted mean of the available ones: a family without an abstract is scored on the others."""
+    w = pd.Series(weights, dtype=float)
+    w = w[w > 0]
+    cols = list(w.index)
+    p = ing[cols].groupby(ing[by]).rank(pct=True) if by else ing[cols].rank(pct=True)
+    return (p.fillna(0) * w).sum(axis=1) / (p.notna() * w).sum(axis=1)
+
+
+def firm_scores(cohort: pd.DataFrame, fam_firm: pd.DataFrame, shrinkage: float) -> pd.DataFrame:
+    """Quality: one row per firm with families in `cohort`; mean of each ingredient, share of families with a new CPC
+    pair, and the mean family score (100 = average family of the cohort), shrunk towards 100 with weight `shrinkage`."""
+    df = fam_firm.merge(cohort, left_on="docdb_family_id", right_index=True)
+    g = df.groupby("firm")
+    t = pd.DataFrame({"recent_families": g.docdb_family_id.nunique()})
+    for k in INGREDIENTS:
+        t[k] = g[k].mean()
+    t["share_new_pair"] = g.new_pairs.apply(lambda s: (s > 0).mean())
+    t["quality_raw"] = 100 * g.family_score.mean() / cohort.family_score.mean()
+    n = t.recent_families
+    t["quality"] = (n * t.quality_raw + shrinkage * 100) / (n + shrinkage)
+    return t
+
+
+def momentum(fam_firm: pd.DataFrame, first_publn_year: pd.Series, cutoff: int, recent_years: int, past_years: int,
+             cap: float = 3.0, prior: float = 0.5) -> pd.DataFrame:
+    """Recent filing rate of each firm (families first published per year, last `recent_years` years) against the rate
+    expected from its own past (`past_years` before) grown at the sector's pace: (r + prior) / (p x sector + prior).
+    1 = keeps pace with the sector, 0 = no recent family (stopped filing), capped at `cap` for newcomers."""
+    r_lo, p_lo, p_hi = cutoff - recent_years + 1, cutoff - recent_years - past_years + 1, cutoff - recent_years
+    y = fam_firm.docdb_family_id.map(first_publn_year)
+    g = fam_firm.assign(r=y.between(r_lo, cutoff), p=y.between(p_lo, p_hi)).groupby("firm")[["r", "p"]].sum()
+    r, p = g.r / recent_years, g.p / past_years
+    R = first_publn_year.between(r_lo, cutoff).sum() / recent_years
+    P = first_publn_year.between(p_lo, p_hi).sum() / past_years
+    sector = R / P if P > 0 else 1.0
+    m = ((r + prior) / (p * sector + prior)).where(r > 0, 0.0).clip(upper=cap)
+    return pd.DataFrame({"recent_rate": r, "past_rate": p, "momentum": m})
+
+
+def firm_table(cohort: pd.DataFrame, data: dict, cutoff: int, cfg=CONFIG, beta: float | None = None,
+               shrink: float | None = None) -> pd.DataFrame:
+    """Every firm of the sector: quality (from `cohort`), momentum at `cutoff`, and the future score
+    (1 - beta) x quality + beta x 100 x momentum. No recent family: quality unknown (100), momentum 0."""
+    beta = cfg["momentum_weight"] if beta is None else beta
+    shrink = cfg["shrinkage"] if shrink is None else shrink
+    q = firm_scores(cohort, data["fam_firm"], shrink)
+    m = momentum(data["fam_firm"], data["fam"].first_publn_year, cutoff, cfg["publication_years"],
+                 cfg["momentum_past_years"], cfg["momentum_cap"])
+    t = m.join(q, how="outer")
+    t["recent_families"] = t.recent_families.fillna(0)
+    t["momentum"] = t.momentum.fillna(0)
+    t["score"] = (1 - beta) * t.quality.fillna(100) + beta * 100 * t.momentum
+    return t
 
 
 def rank_desc(s: pd.Series) -> pd.Series:
     return s.rank(ascending=False, method="min")
 
 
-def robustness(cohort: pd.DataFrame, fam_firm: pd.DataFrame, firms: list[str], cfg=CONFIG) -> pd.DataFrame:
-    """Rank of the shortlisted firms without each ingredient and without shrinkage; prints Spearman with ours."""
-    def ranks(weights, shrink=cfg["shrinkage"]):
-        c = cohort.assign(family_score=family_scores(cohort, weights))
-        return rank_desc(firm_scores(c, fam_firm, shrink).score.reindex(firms))
-
-    active = {k: v for k, v in cfg["weights"].items() if v > 0 and cohort[k].notna().any()}
-    out = {"ours": ranks(active)}
-    for k in active:
-        if len(active) > 1:
-            out[f"without {k}"] = ranks({j: v for j, v in active.items() if j != k})
-    out["no shrinkage"] = ranks(active, shrink=0)
-    out = pd.DataFrame(out)
-    print("Spearman correlation with our ranking (1 = same order):")
-    print(out.corr(method="spearman")["ours"].drop("ours").round(2).to_string())
-    return out
-
-
-# --------------------------------------------------------------------------- 6. back-test
+# --------------------------------------------------------------------------- 5. back-test
 def family_outcomes(data: dict, focal, T: int, horizon: int) -> pd.DataFrame:
-    """What happened to each focal family in T+1..T+horizon, and the baselines known at T."""
+    """What happened to each focal family in T+1..T+horizon."""
     focal = pd.Index(focal)
     out = pd.DataFrame(index=focal)
     f = data["fwd"]
     f = f[f.cited_family.isin(focal) & f.citing_year.between(T + 1, T + horizon)]
     out["forward_citations"] = f.groupby("cited_family").citing_family.nunique().reindex(focal, fill_value=0)
-
-    nat = data["national"][data["national"].docdb_family_id.isin(focal)]
-    at_T = nat[nat.appln_filing_year <= T].groupby("docdb_family_id").appln_auth.agg(set)
-    by_end = nat[nat.appln_filing_year <= T + horizon].groupby("docdb_family_id").appln_auth.agg(set)
-    at_T, by_end = at_T.reindex(focal), by_end.reindex(focal)
-    at_T = at_T.map(lambda s: s if isinstance(s, set) else set())
-    by_end = by_end.map(lambda s: s if isinstance(s, set) else set())
-    out["new_offices"] = [len(b - a) for a, b in zip(at_T, by_end)]
+    nat = data["national"]
+    out["new_offices"] = offices_published(nat, focal, T + horizon) - offices_published(nat, focal, T)
+    nat = nat[nat.docdb_family_id.isin(focal)]
     out["granted"] = nat.groupby("docdb_family_id").granted.apply(lambda s: float((s == "Y").any())).reindex(focal)
-
-    out["family_size"] = at_T.map(len).replace(0, 1)               # Harhoff et al. (2003): offices known at T
-    out["backward_citations"] = data["back"][data["back"].family.isin(focal)].groupby("family").size() \
-        .reindex(focal, fill_value=0)
-    out["cpc_groups"] = data["fam_cpc"][data["fam_cpc"].docdb_family_id.isin(focal)] \
-        .groupby("docdb_family_id").size().reindex(focal, fill_value=0)
     return out.astype(float)
 
 
-def spearman_table(df: pd.DataFrame, predictors: list[str], outcomes: list[str], n_boot: int, seed: int = 0,
-                   ours: str = "future_score") -> pd.DataFrame:
-    """Spearman correlation of each predictor with each outcome, its 95% bootstrap interval, the lift of the top 10%
-    (mean outcome of the top decile / mean outcome), and the bootstrap interval of (ours - predictor)."""
-    def corr(d):
-        r = d.rank()
-        return r.corr().loc[predictors, outcomes]
+def learn_weights(panel: pd.DataFrame, by: str = "cohort") -> pd.DataFrame:
+    """Non-negative least squares of the target (mean of the outcome percentiles: later influence, globalization and
+    success) on the ingredient percentiles, both within each cohort. Non-negative: an ingredient that does not help
+    gets 0, never a negative weight that would be hard to defend. Weights sum to 1."""
+    from scipy.optimize import nnls
 
-    d = df[predictors + outcomes].astype(float)
-    point = corr(d)
+    cols = [k for k in INGREDIENTS if panel[k].nunique() > 1]
+    P = panel[cols].groupby(panel[by]).rank(pct=True).fillna(0.5)          # missing ingredient -> neutral
+    Y = panel[OUTCOMES].groupby(panel[by]).rank(pct=True).mean(axis=1)
+    ok = Y.notna()
+    w, _ = nnls((P[ok] - 0.5).to_numpy(), (Y[ok] - Y[ok].mean()).to_numpy())
+    w = pd.Series(w, index=cols)
+    if w.sum() == 0:
+        print("No ingredient predicts the outcomes on the tuning years: equal weights.")
+        w[:] = 1.0
+    return pd.DataFrame({"weight": (w / w.sum()).reindex(INGREDIENTS, fill_value=0.0),
+                         "spearman_with_target": P[ok].corrwith(Y[ok]).reindex(INGREDIENTS)})
+
+
+def correlation_table(df: pd.DataFrame, predictors: list[str], outcomes: list[str], n_boot: int, by: str = "cohort",
+                      ours: str = "future_score", seed: int = 0) -> pd.DataFrame:
+    """Spearman correlation of each predictor with each outcome, ranks taken WITHIN each cohort (so a year with more
+    citations does not count as signal), pooled over cohorts; 95% bootstrap interval; interval of (ours - predictor):
+    entirely above 0 = ours is better; top-10% lift = mean outcome of the top decile / mean outcome."""
+    raw = df[predictors + outcomes].astype(float)
+    R = raw.groupby(df[by]).rank(pct=True)
+    point = R.corr().loc[predictors, outcomes]
     rng = np.random.default_rng(seed)
-    boots = np.stack([corr(d.iloc[rng.integers(0, len(d), len(d))]).to_numpy() for _ in range(n_boot)]) \
-        if n_boot and len(d) > 2 else np.full((1, len(predictors), len(outcomes)), np.nan)
+    boots = np.stack([R.iloc[rng.integers(0, len(R), len(R))].corr().loc[predictors, outcomes].to_numpy()
+                      for _ in range(n_boot)]) if n_boot and len(R) > 2 else np.full((1, len(predictors), len(outcomes)), np.nan)
     i_ours = predictors.index(ours)
     rows = []
     for i, p in enumerate(predictors):
-        top = d[p] >= d[p].quantile(0.9)
+        top = R[p] >= 0.9
+        kind = "ours" if p == ours else "baseline" if p in BASELINES + ["volume"] else "ingredient"
         for j, o in enumerate(outcomes):
             diff = boots[:, i_ours, j] - boots[:, i, j]
-            rows.append(dict(predictor=p, outcome=o, spearman=point.loc[p, o],
+            rows.append(dict(predictor=p, kind=kind, outcome=o, spearman=point.loc[p, o],
                              ci_low=np.nanpercentile(boots[:, i, j], 2.5), ci_high=np.nanpercentile(boots[:, i, j], 97.5),
-                             ours_minus_this_low=np.nanpercentile(diff, 2.5), ours_minus_this_high=np.nanpercentile(diff, 97.5),
-                             top10_lift=d.loc[top, o].mean() / d[o].mean() if d[o].mean() else np.nan, n=int(d[[p, o]].notna().all(axis=1).sum())))
+                             ours_minus_this_low=np.nanpercentile(diff, 2.5),
+                             ours_minus_this_high=np.nanpercentile(diff, 97.5),
+                             top10_lift=raw.loc[top, o].mean() / raw[o].mean() if raw[o].mean() else np.nan,
+                             n=int(raw[[p, o]].notna().all(axis=1).sum())))
     return pd.DataFrame(rows)
 
 
-def backtest(data: dict, cfg=CONFIG) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Freeze at T, score with the data published up to T, compare with what happened next (families and firms)."""
-    T, H = cfg["backtest_freeze_year"], cfg["backtest_outcome_years"]
-    print(f"\n--- Back-test: frozen at {T}, outcomes over {T + 1}-{T + H}")
-    cohort = score_cohort(data, T, cfg)
-    if len(cohort) < 10:
-        print("Too few families to back-test.")
-        return pd.DataFrame(), pd.DataFrame()
-    df = cohort.join(family_outcomes(data, cohort.index, T, H)).rename(columns={"family_score": "future_score"})
-    # forward citations relative to the same publication year (two cohorts with different exposure)
-    df["forward_citations"] = df.forward_citations / df.groupby("first_publn_year").forward_citations.transform("mean")
-    candidates = [k for k in INGREDIENTS + BASELINES if df[k].notna().any()]
-    constant = [k for k in candidates if df[k].nunique() < 2]
-    if constant:
-        print("Same value for every family at T, no correlation to measure (left out):", constant)
-    predictors = ["future_score"] + [k for k in candidates if k not in constant]
-    fam_table = spearman_table(df, predictors, OUTCOMES, cfg["bootstrap"]).assign(level="family")
+def firm_panel(panel: pd.DataFrame, data: dict, years, cfg=CONFIG) -> pd.DataFrame:
+    """One row per (T, firm with enough families published in T-1..T): its future score at T, and what followed."""
+    ff, fam = data["fam_firm"], data["fam"]
+    H = cfg["backtest_outcome_years"]
+    y = ff.docdb_family_id.map(fam.first_publn_year)
+    rows = []
+    for T in years:
+        c = panel[panel.cohort.isin([T - 1, T])]
+        t = firm_table(c, data, T, cfg)
+        t = t[t.recent_families >= cfg["min_recent_families"]]
+        if t.empty:
+            continue
+        per = c.join(ff.set_index("docdb_family_id"), how="inner").groupby("firm")
+        count = lambda rows_: rows_.groupby("firm").docdb_family_id.nunique().reindex(t.index, fill_value=0)
+        rows.append(pd.DataFrame({
+            "cohort": T, "future_score": t.score, "quality": t.quality, "momentum": t.momentum,
+            "volume": count(ff[y <= T]),                                   # portfolio published by T (Ernst, 1998)
+            "family_size": per.family_size.mean().reindex(t.index),
+            "later_families": count(ff[y.between(T + 1, T + H)]),          # the firm's next families in the sector
+            "forward_citations": per.forward_citations.mean().reindex(t.index),
+        }))
+    return pd.concat(rows) if rows else pd.DataFrame()
 
-    # firms: score at T vs their later activity in the sector and the impact of these families
-    ff = data["fam_firm"]
-    firms = firm_scores(cohort, ff, cfg["shrinkage"])
-    firms = firms[firms.recent_families >= cfg["min_recent_families"]]
-    py = data["fam"].priority_year
-    fam_of = ff.assign(year=ff.docdb_family_id.map(py), publ=ff.docdb_family_id.map(data["fam"].first_publn_year))
-    count = lambda rows: rows.groupby("firm").docdb_family_id.nunique().reindex(firms.index, fill_value=0)
-    per_family = df.join(ff.set_index("docdb_family_id"), how="inner").groupby("firm")
-    firm_df = pd.DataFrame({
-        "future_score": firms.score,
-        "volume": count(fam_of[fam_of.publ <= T]),                              # portfolio known at T (Ernst, 1998)
-        "family_size": per_family.family_size.mean(),
-        "later_families": count(fam_of[fam_of.year.between(T + 1, T + H)]),    # the firm's next filings in the sector
-        "forward_citations": per_family.forward_citations.mean(),
-    }).reindex(firms.index)
-    firm_table = spearman_table(firm_df, ["future_score", "volume", "family_size"],
-                                ["later_families", "forward_citations"], cfg["bootstrap"]).assign(level="firm")
-    print(f"{len(df):,} families and {len(firm_df)} firms (>= {cfg['min_recent_families']} families) in the back-test")
-    for table in (fam_table, firm_table):
-        print(table.pivot(index="predictor", columns="outcome", values="spearman").round(2).to_string(), "\n")
-    return fam_table, firm_table
+
+def backtest(data: dict, cfg=CONFIG) -> dict:
+    """Score each family first published in T with the data up to T, for every T of `backtest_years`; learn the
+    weights on T <= `tune_last_year`; judge them on the later years only."""
+    lo, hi = cfg["backtest_years"]
+    tune, H = cfg["tune_last_year"], cfg["backtest_outcome_years"]
+    print(f"\n--- Back-test: families first published in {lo}-{hi}, each scored with the data up to its "
+          f"publication year T, outcomes over T+1..T+{H}")
+    parts = []
+    for T in range(lo, hi + 1):
+        c = score_cohort(data, T, cfg, n_years=1, verbose=False)
+        if len(c):
+            c = c.join(family_outcomes(data, c.index, T, H))
+            mean = c.forward_citations.mean()
+            c["forward_citations"] = c.forward_citations / mean if mean > 0 else 0.0   # relative to the same year
+            parts.append(c)
+    panel = pd.concat(parts)
+    print(panel.groupby("cohort")[INGREDIENTS].apply(lambda d: d.notna().mean()).round(2)
+          .assign(families=panel.groupby("cohort").size()).to_string())
+
+    if cfg["weights"] == "learned":
+        weights_table = learn_weights(panel[panel.cohort <= tune])
+        print(f"\nWeights learned on {lo}-{tune} ({(panel.cohort <= tune).sum():,} families):")
+    else:
+        w = pd.Series(cfg["weights"], dtype=float).reindex(INGREDIENTS, fill_value=0.0)
+        weights_table = pd.DataFrame({"weight": w / w.sum()})
+        print("\nFixed weights (config):")
+    print(weights_table.round(3).to_string())
+    weights = weights_table.weight[weights_table.weight > 0].to_dict()
+    panel["family_score"] = family_scores(panel, weights, by="cohort")
+    panel["future_score"] = panel.family_score
+
+    test = panel[panel.cohort > tune]
+    candidates = [k for k in INGREDIENTS + ["backward_citations"] if test[k].nunique() > 1]
+    predictors = ["future_score"] + candidates
+    tables = [
+        correlation_table(test, predictors, OUTCOMES, cfg["bootstrap"]).assign(level="family", sample="test"),
+        correlation_table(panel, predictors, OUTCOMES, cfg["bootstrap"]).assign(level="family", sample="all (in-sample)"),
+    ]
+    firms = firm_panel(panel, data, range(tune + 1, hi + 1), cfg)
+    if len(firms) > 5:
+        tables.append(correlation_table(firms, ["future_score", "quality", "momentum", "volume", "family_size"],
+                                        ["later_families", "forward_citations"], cfg["bootstrap"])
+                      .assign(level="firm", sample="test"))
+    table = pd.concat(tables, ignore_index=True)
+
+    print(f"\nTest years {tune + 1}-{hi}: {len(test):,} families, {len(firms)} firm-years "
+          f"(>= {cfg['min_recent_families']} families). Spearman within each year:")
+    for (level, sample), t in table.groupby(["level", "sample"], sort=False):
+        if sample == "test":
+            print(f"[{level}]\n" + t.pivot(index="predictor", columns="outcome", values="spearman")
+                  .reindex(t.predictor.unique()).round(2).to_string() + "\n")
+    verdict(table)
+    return dict(panel=panel, weights=weights, weights_table=weights_table, table=table)
+
+
+def verdict(table: pd.DataFrame) -> None:
+    """Prints, on the test years, ours vs the best baseline for each outcome."""
+    t = table[(table.level == "family") & (table["sample"] == "test")]
+    print("Future score vs the best single baseline (test years; difference interval above 0 = we beat it):")
+    for o in OUTCOMES:
+        s = t[t.outcome == o].set_index("predictor")
+        base = s[s.kind == "baseline"]
+        if base.empty:
+            continue
+        b = base.spearman.idxmax()
+        print(f"  {o:18s} ours {s.loc['future_score', 'spearman']:.2f} · best baseline {b} {base.loc[b, 'spearman']:.2f}"
+              f" · difference 95% [{s.loc[b, 'ours_minus_this_low']:+.2f}, {s.loc[b, 'ours_minus_this_high']:+.2f}]"
+              f" · top-10% lift {s.loc['future_score', 'top10_lift']:.2f}")
 
 
 def plot_backtest(table: pd.DataFrame, path: Path) -> None:
-    """Spearman correlation (dot) and 95% interval (line) of each predictor with each outcome; ours highlighted."""
+    """Spearman correlation (dot) and 95% interval (line) of each predictor with each outcome, test years;
+    ours highlighted."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    table = table[(table.level == "family") & (table["sample"] == "test")]
     ink, muted, grid, ours_c, other_c = "#191919", "#666666", "#e5e5e5", "#257de0", "#8c8c8c"
-    titles = {"forward_citations": "Forward citations (5 y, relative)", "new_offices": "New offices in the family",
+    titles = {"forward_citations": "Forward citations (5 y)", "new_offices": "New offices in the family",
               "granted": "Granted"}
-    preds = list(dict.fromkeys(table.predictor))[::-1]
-    fig, axes = plt.subplots(1, len(OUTCOMES), figsize=(11, 0.45 * len(preds) + 1.4), sharey=True)
+    kinds = table.drop_duplicates("predictor").set_index("predictor").kind
+    preds = list(kinds.index)[::-1]
+    labels = [p.replace("_", " ") + (" (baseline)" if kinds[p] == "baseline" else "") for p in preds]
+    fig, axes = plt.subplots(1, len(OUTCOMES), figsize=(11, 0.42 * len(preds) + 1.5), sharey=True)
     for ax, o in zip(np.atleast_1d(axes), OUTCOMES):
         t = table[table.outcome == o].set_index("predictor").reindex(preds)
         y = np.arange(len(preds))
@@ -515,70 +626,105 @@ def plot_backtest(table: pd.DataFrame, path: Path) -> None:
         for side in ["top", "right", "left"]:
             ax.spines[side].set_visible(False)
         ax.tick_params(colors=muted, labelsize=9, length=0)
-        ax.set_xlabel("Spearman correlation", fontsize=9, color=muted)
+        ax.set_xlabel("Spearman correlation (within year)", fontsize=9, color=muted)
     ax0 = np.atleast_1d(axes)[0]
     ax0.set_yticks(np.arange(len(preds)))
-    ax0.set_yticklabels([p.replace("_", " ") for p in preds], color=ink)
+    ax0.set_yticklabels(labels, color=ink)
     ax0.get_yticklabels()[preds.index("future_score")].set_fontweight("bold")
-    fig.suptitle("Back-test: does the future score predict what happened next?", x=0.01, ha="left", fontsize=12,
-                 color=ink)
+    fig.suptitle("Back-test on unseen years: does the future score predict what happened next?", x=0.01, ha="left",
+                 fontsize=12, color=ink)
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=200)
     plt.close(fig)
 
 
+# --------------------------------------------------------------------------- 6. firms to score, robustness
+def shortlist(by_size: pd.Index, cfg=CONFIG) -> list[str]:
+    """The firms of Step 3 (same y-axis and x-axis firms); else the Step 2 shortlist; else the largest recent ones."""
+    if Path(cfg["present_csv"]).exists():
+        return pd.read_csv(cfg["present_csv"]).firm.astype(str).tolist()
+    if cfg["firms_csv"] and Path(cfg["firms_csv"]).exists():
+        return list(dict.fromkeys(firm_of(n) for n in pd.read_csv(cfg["firms_csv"]).firm.astype(str).str.strip()))
+    print(f"No Step 3 scores ({cfg['present_csv']}): scoring the {cfg['n_firms']} firms with most recent families")
+    return list(by_size[:cfg["n_firms"]])
+
+
+def robustness(cohort: pd.DataFrame, data: dict, firms: list[str], weights: dict, cutoff: int,
+               cfg=CONFIG) -> pd.DataFrame:
+    """Rank of the shortlisted firms under other choices; prints the Spearman correlation with ours."""
+    def ranks(w, **kw):
+        c = cohort.assign(family_score=family_scores(cohort, w))
+        return rank_desc(firm_table(c, data, cutoff, cfg, **kw).score.reindex(firms))
+
+    out = {"ours": ranks(weights)}
+    for k in weights:
+        if len(weights) > 1:
+            out[f"without {k}"] = ranks({j: v for j, v in weights.items() if j != k})
+    out["equal weights"] = ranks({k: 1.0 for k in INGREDIENTS if cohort[k].nunique() > 1})
+    out["no momentum"] = ranks(weights, beta=0.0)
+    out["momentum weight 0.5"] = ranks(weights, beta=0.5)
+    out["no shrinkage"] = ranks(weights, shrink=0.0)
+    out = pd.DataFrame(out)
+    print("Spearman correlation with our ranking (1 = same order):")
+    print(out.corr(method="spearman")["ours"].drop("ours").round(2).to_string())
+    return out
+
+
 # --------------------------------------------------------------------------- main
+SHOW = ["recent_families", "quality", "momentum", "score", "rank", "first_sector_year", "share_new_pair"] + INGREDIENTS
+
+
 def main(cfg=CONFIG, run_backtest: bool = True):
     family_ids = step3.load_family_ids(cfg["input_csv"])
-    with_text = bool(cfg["text_encoder"]) and cfg["weights"].get("text_novelty", 0) > 0
-    data = prepare(fetch_from_patstat(family_ids, cfg["env"], cfg["chunk"], with_text), cfg)
-
+    data = prepare(fetch_from_patstat(family_ids, cfg["env"], cfg["chunk"], bool(cfg["text_encoder"])), cfg)
     fam = data["fam"]
     print("\nFamilies per first publication year (last 8):")
     print(fam.first_publn_year.value_counts().sort_index().tail(8).astype(int).to_string())
     cutoff = int(cfg["data_cutoff"] or fam.first_publn_year.max())
+    out = Path(cfg["output_csv"])
+    out.parent.mkdir(parents=True, exist_ok=True)
 
-    # today: every firm with recent families, then the shortlist
-    cohort = score_cohort(data, cutoff, cfg)
+    # 1. back-test first: it also learns the weights
+    if run_backtest:
+        bt = backtest(data, cfg)
+        weights = bt["weights"]
+        bt["table"].round(4).to_csv(out.with_name(out.stem + "_backtest.csv"), index=False)
+        bt["weights_table"].round(4).to_csv(out.with_name(out.stem + "_weights.csv"), index_label="ingredient")
+        plot_backtest(bt["table"], Path(cfg["figure"]))
+        print(f"Back-test tables next to {out}, figure {cfg['figure']}")
+    elif cfg["weights"] == "learned":
+        print("No back-test, so no learned weights: equal weights.")
+        weights = {k: 1.0 for k in INGREDIENTS}
+    else:
+        weights = {k: v for k, v in cfg["weights"].items() if v > 0}
+
+    # 2. today: every firm, then the shortlist
+    cohort = score_cohort(data, cutoff, cfg, weights=weights)
     first_year = data["fam_firm"].assign(y=data["fam_firm"].docdb_family_id.map(fam.priority_year)) \
         .groupby("firm").y.min()
-    everyone = firm_scores(cohort, data["fam_firm"], cfg["shrinkage"]).assign(first_sector_year=first_year)
+    everyone = firm_table(cohort, data, cutoff, cfg).assign(first_sector_year=first_year)
     everyone = everyone.sort_values("recent_families", ascending=False)
-    firms = shortlist(everyone.index[everyone.recent_families >= cfg["min_recent_families"]], cfg)
+    enough = everyone.recent_families >= cfg["min_recent_families"]
+    firms = shortlist(everyone.index[enough], cfg)
 
     short = everyone.reindex(firms)
     short.index.name = "firm"
-    none = short.recent_families.isna()
-    if none.any():
-        print("No recent family: no evidence of vision, placed at the lowest score:", list(short.index[none]))
-        short.loc[none, "recent_families"] = 0
-        short.loc[none, "score"] = short.score.min()
+    short["score"] = short.score.fillna((1 - cfg["momentum_weight"]) * 100)     # firm not found: no recent family
     short["rank"] = rank_desc(short.score).astype(int)
     short = short.sort_values("rank")
-    visible = everyone[everyone.recent_families >= cfg["min_recent_families"]].copy()
+    visible = everyone[enough].copy()
     visible["rank"] = rank_desc(visible.score).astype(int)
     visible["in_shortlist"] = visible.index.isin(firms)
 
-    out = Path(cfg["output_csv"])
-    out.parent.mkdir(parents=True, exist_ok=True)
     short.round(4).to_csv(out)
     visible.sort_values("rank").round(4).to_csv(out.with_name(out.stem + "_all.csv"), index_label="firm")
-    robustness(cohort, data["fam_firm"], firms, cfg).to_csv(out.with_name(out.stem + "_robustness.csv"),
-                                                            index_label="firm")
+    robustness(cohort, data, firms, weights, cutoff, cfg).to_csv(out.with_name(out.stem + "_robustness.csv"),
+                                                                 index_label="firm")
     print(f"\nFuture score of the shortlist, saved to {out}:")
-    print(short.round(3).to_string())
-    emerging = visible[~visible.in_shortlist].sort_values("rank").head(10)
+    print(short[SHOW].round(2).to_string())
     print("\nBest-scored firms OUTSIDE the shortlist (candidate Visionaries):")
-    print(emerging[["recent_families", "first_sector_year", "score", "rank"]].round(1).to_string())
-
-    if run_backtest:
-        fam_table, firm_table = backtest(data, cfg)
-        if len(fam_table):
-            pd.concat([fam_table, firm_table]).round(4).to_csv(out.with_name(out.stem + "_backtest.csv"), index=False)
-            firm_table.round(4).to_csv(out.with_name(out.stem + "_backtest_firms.csv"), index=False)
-            plot_backtest(fam_table, Path(cfg["figure"]))
-            print(f"Back-test tables next to {out}, figure {cfg['figure']}")
+    print(visible[~visible.in_shortlist].sort_values("rank").head(10)[SHOW[:7]].round(2).to_string())
 
 
 if __name__ == "__main__":
@@ -588,15 +734,19 @@ if __name__ == "__main__":
     parser.add_argument("--input", help="CSV with a docdb_family_id column")
     parser.add_argument("--env", choices=["TEST", "PROD"])
     parser.add_argument("--cutoff", type=int, help="last publication year of the data (default: latest found)")
-    parser.add_argument("--freeze-year", type=int, help="T of the back-test")
+    parser.add_argument("--backtest-years", nargs=2, type=int, metavar=("FROM", "TO"))
+    parser.add_argument("--tune-last", type=int, help="last year used to learn the weights")
+    parser.add_argument("--weights", choices=["learned", "equal"])
     parser.add_argument("--encoder", help="'tfidf', a sentence-transformers model name, or 'none' to skip text")
     parser.add_argument("--no-backtest", action="store_true")
     args = parser.parse_args()
 
     cfg = build_config(args.config)
     overrides = {"input_csv": args.input, "env": args.env, "data_cutoff": args.cutoff,
-                 "backtest_freeze_year": args.freeze_year}
+                 "backtest_years": args.backtest_years, "tune_last_year": args.tune_last}
     cfg.update({k: v for k, v in overrides.items() if v is not None})
+    if args.weights:
+        cfg["weights"] = "learned" if args.weights == "learned" else {k: 1.0 for k in INGREDIENTS}
     if args.encoder:
         cfg["text_encoder"] = None if args.encoder == "none" else args.encoder
     main(cfg, run_backtest=not args.no_backtest)

@@ -90,7 +90,8 @@ def test_a_cpc_pair_seen_before_is_not_novel():
     fam_cpc = pd.DataFrame({"docdb_family_id": [1, 1, 2, 2, 2, 3, 3, 4], "code": list("ababcaca")})
     year = pd.Series({1: 2010, 2: 2012, 3: 2012, 4: 2012})
     r = fs.recombination(fam_cpc, year, known=[1, 2, 3, 4], focal=[2, 3, 4])
-    assert r.to_dict() == {2: 2.0, 3: 1.0, 4: 0.0}
+    assert r.new_pairs.to_dict() == {2: 2.0, 3: 1.0, 4: 0.0}
+    assert abs(r.recombination[2] - 2 / 3) < 1e-12 and r.recombination[3] == 1.0 and r.recombination[4] == 0.0
 
 
 def test_hot_subfield_is_growth_relative_to_the_sector():
@@ -119,12 +120,21 @@ def test_family_score_uses_the_available_ingredients():
     assert s[1] == 0.5 and s[2] == 1.0          # family 1: percentile of a only (0.5); family 2: (1 + 1) / 2
 
 
-def test_firm_score_shrinks_small_portfolios_towards_100():
-    cohort = pd.DataFrame({k: 0.0 for k in fs.INGREDIENTS} | {"family_score": [0.9, 0.1, 0.5, 0.5]},
+def test_firm_quality_shrinks_small_portfolios_towards_100():
+    cohort = pd.DataFrame({k: 0.0 for k in fs.INGREDIENTS + ["new_pairs"]} | {"family_score": [0.9, 0.1, 0.5, 0.5]},
                           index=[1, 2, 3, 4])
     owners = pd.DataFrame({"docdb_family_id": [1, 2, 3, 4], "firm": ["X", "Y", "Y", "Y"]})
     t = fs.firm_scores(cohort, owners, shrinkage=3)
-    assert abs(t.loc["X", "score_raw"] - 180) < 1e-9 and abs(t.loc["X", "score"] - (180 + 300) / 4) < 1e-9
+    assert abs(t.loc["X", "quality_raw"] - 180) < 1e-9 and abs(t.loc["X", "quality"] - (180 + 300) / 4) < 1e-9
+
+
+def test_momentum_zero_when_stopped_and_capped_for_newcomers():
+    """Cutoff 2026, recent = 2025-2026, past = 2021-2024. A: 1 family a year throughout; B: only past families
+    (stopped); C: 2 recent, no past (newcomer). Sector: recent 4/2 = 2 a year, past 6/4 = 1.5 -> grows x 4/3."""
+    publ = pd.Series({1: 2025, 2: 2026, 3: 2021, 4: 2022, 5: 2023, 6: 2024, 7: 2022, 8: 2023, 9: 2025, 10: 2026})
+    owners = pd.DataFrame({"docdb_family_id": publ.index, "firm": list("AAAAAABBCC")})
+    m = fs.momentum(owners, publ, cutoff=2026, recent_years=2, past_years=4, cap=3).momentum
+    assert m["B"] == 0 and m["C"] == 3 and abs(m["A"] - 1.5 / (1 * 4 / 3 + 0.5)) < 1e-12
 
 
 def synthetic_sector(n=600, seed=1):
@@ -138,9 +148,11 @@ def synthetic_sector(n=600, seed=1):
     fam_cpc = pd.DataFrame([(f, g) for f in ids for g in rng.choice(groups, rng.integers(1, 5), replace=False)],
                            columns=["docdb_family_id", "code"])
     offices = ["CN", "EP", "US", "JP", "KR"]
-    national = pd.DataFrame([(f, o, prio[f - 1] + rng.integers(0, 5), rng.choice(["Y", "N"]))
-                             for f in ids for o in rng.choice(offices, rng.integers(1, 4), replace=False)],
-                            columns=["docdb_family_id", "appln_auth", "appln_filing_year", "granted"])
+    national = pd.DataFrame([(f, o, prio[f - 1] + d, prio[f - 1] + d + 1, rng.choice(["Y", "N"]))
+                             for f in ids for o in rng.choice(offices, rng.integers(1, 4), replace=False)
+                             for d in [rng.integers(0, 5)]],
+                            columns=["docdb_family_id", "appln_auth", "appln_filing_year", "earliest_publn_year",
+                                     "granted"])
     fam_firm = pd.DataFrame({"docdb_family_id": ids, "firm": rng.choice([f"FIRM {i}" for i in range(8)], n)})
     back = pd.DataFrame([(f, c) for f in ids for c in rng.choice(np.arange(10_000, 10_100), rng.integers(0, 6))],
                         columns=["family", "cited_family"]).drop_duplicates()
@@ -159,15 +171,18 @@ def synthetic_sector(n=600, seed=1):
 
 def test_future_score_end_to_end_on_synthetic_data(tmp_path):
     data = synthetic_sector()
-    cfg = dict(fs.CONFIG, bootstrap=20, text_encoder="tfidf", min_recent_families=2)
-    cohort = fs.score_cohort(data, 2026, cfg, verbose=False)
-    assert len(cohort) and cohort.family_score.between(0, 1).all()
-    firms = fs.firm_scores(cohort, data["fam_firm"], cfg["shrinkage"])
-    assert firms.score.notna().all()
-    fs.robustness(cohort, data["fam_firm"], list(firms.index), cfg)
-
-    fam_table, firm_table = fs.backtest(data, dict(cfg, backtest_freeze_year=2015))
-    assert set(fam_table.outcome) == set(fs.OUTCOMES) and "future_score" in set(fam_table.predictor)
-    assert fam_table.spearman.between(-1, 1).all() and len(firm_table)
-    fs.plot_backtest(fam_table, tmp_path / "bt.png")
+    cfg = dict(fs.CONFIG, bootstrap=20, text_encoder="tfidf", min_recent_families=2, weights="learned",
+               backtest_years=[2012, 2018], tune_last_year=2015)
+    bt = fs.backtest(data, cfg)
+    t = bt["table"]
+    assert set(t.outcome) >= set(fs.OUTCOMES) and "future_score" in set(t.predictor)
+    assert t.spearman.dropna().between(-1, 1).all() and (t.level == "firm").any()
+    assert abs(bt["weights_table"].weight.sum() - 1) < 1e-9 and (bt["weights_table"].weight >= 0).all()
+    fs.plot_backtest(t, tmp_path / "bt.png")
     assert (tmp_path / "bt.png").stat().st_size > 0
+
+    cohort = fs.score_cohort(data, 2026, cfg, weights=bt["weights"], verbose=False)
+    assert len(cohort) and cohort.family_score.between(0, 1).all()
+    firms = fs.firm_table(cohort, data, 2026, cfg)
+    assert firms.score.notna().all() and (firms.loc[firms.recent_families == 0, "momentum"] == 0).all()
+    fs.robustness(cohort, data, list(firms.index[firms.recent_families > 0]), bt["weights"], 2026, cfg)

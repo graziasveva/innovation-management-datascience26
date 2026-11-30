@@ -7,5 +7,6 @@ pyyaml
 cleanco
 matplotlib
 scikit-learn
+scipy
 sentence-transformers
 pytest

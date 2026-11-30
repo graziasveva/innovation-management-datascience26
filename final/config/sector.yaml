@@ -47,9 +47,11 @@ future_score:                # Step 4 · src/04_future_score.py · every choice 
   data_cutoff: null                 # last publication year of the PATSTAT edition; null = the latest year found in the data
   completeness_lag: 3               # priority years after cutoff - lag are truncated (= cutoff 2026 - years.last_complete 2023)
   keep_ipr: [PI]                    # inventions only, as in Step 3
-  # --- ingredients (each one a percentile among the sector's recent families, then a weighted mean)
-  weights: {originality: 0.25, recombination: 0.25, hot_subfield: 0.25, text_novelty: 0.25}  # equal: no a-priori preference
-  cpc_level: group                  # CPC level for recombination and hot subfields: group (H01M10) or subclass (H01M)
+  # --- ingredients (each one a percentile among the families scored together, then a weighted mean)
+  weights: learned                  # learned = non-negative least squares on the back-test's tuning years (below);
+                                    # or fixed, e.g. {originality: 1, recombination: 1, hot_subfield: 1, text_novelty: 1,
+                                    #                 family_size: 1, cpc_groups: 1}
+  cpc_level: group                 # CPC level for recombination and hot subfields: group (H01M10) or subclass (H01M)
   min_cited: 2                      # originality needs at least N cited families (else missing -> neutral)
   hot_window: 3                     # growth of a CPC group: last N complete years vs the N before, minus the sector's growth
   min_group_families: 3             # groups with fewer families in the 2N years are too noisy to call hot
@@ -59,10 +61,14 @@ future_score:                # Step 4 · src/04_future_score.py · every choice 
   text_top_k: 5                     # novelty = 1 - mean similarity to the k closest prior families
   # --- from families to firms
   min_recent_families: 3            # a firm needs N recent families to be scored (all-firms table and back-test)
-  shrinkage: 3                      # firm score pulled towards 100 as if it had N extra average families
-  # --- back-test (kickoff: "prove it works")
-  backtest_freeze_year: 2015        # compute the score with data up to T only...
-  backtest_outcome_years: 5         # ...and compare with what happened in the next N years
+  shrinkage: 3                      # firm quality pulled towards 100 as if it had N extra average families
+  momentum_weight: 0.3              # firm score = 0.7 x quality + 0.3 x 100 x momentum (a firm that stopped filing -> 70)
+  momentum_past_years: 4            # momentum = recent filing rate / rate of the N years before, relative to the sector
+  momentum_cap: 3                   # a newcomer's momentum is capped (0 past families would make it infinite)
+  # --- back-test (kickoff: "prove it works"): each family scored with the data up to its own publication year T
+  backtest_years: [2014, 2020]      # T = first publication year of the families back-tested (2020 + 5 = last citation year)
+  tune_last_year: 2017              # weights learned on T <= 2017, judged on T = 2018-2020 only (no overfitting)
+  backtest_outcome_years: 5         # outcomes over T+1..T+5: forward citations, new offices, grant; firms: later filings
   bootstrap: 500                    # resamples for the confidence intervals of the correlations
 
 quadrant:                    # (not used yet: Step 5)

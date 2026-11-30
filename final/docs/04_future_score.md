@@ -4,77 +4,98 @@ Code: `src/04_future_score.py` · Parameters: `config/sector.yaml` (section `fut
 
 ## What it does
 
-The future score ranks firms by how strong their technology is likely to be tomorrow. It is the x-axis of the Magic Quadrant ("completeness of vision"). The present score (Step 3) uses what has already happened to a patent: citations, grants, countries. Recent filings have none of these yet, so the future score uses only **signals visible on the day a family is published**.
+The future score ranks firms by how strong their technology is likely to be tomorrow. It is the x-axis of the Magic Quadrant ("completeness of vision"). The present score (Step 3) uses what has already happened to a patent: citations, grants, countries. Recent filings have none of these yet, so the future score uses only **signals visible on the day a family is published**. Its weights are **learned from the past**: which of these signals did predict, years later, the citations, grants and countries that make up the present score?
 
 1. **Data.** For the families of the sector, the script queries PATSTAT for:
    - the applications (`tls201`), their CPC codes (`tls224`) and their applicants (`tls206`, `tls207`);
-   - the **backward** citations between families (`tls228`: the families each sector family cites), and the CPC subclasses of the cited families;
-   - the **forward** citations (`tls228`: who cites the sector families, dated by the citing family's first publication). These are used only as outcomes in the back-test;
+   - the **backward** citations between families (`tls228`), and the CPC subclasses of the cited families;
+   - the **forward** citations (`tls228`), dated by the citing family's first publication. These are used only as outcomes in the back-test;
    - the English abstracts (`tls203`).
-2. **Which families are scored.** Those first published in the last `publication_years` years of the data (the "last 1–2 years of published applications" of the kickoff). By default the cutoff is the latest publication year in the data.
-3. **Four ingredients per family** (next section). Each is computed **only from the families published up to the cutoff**.
-4. **Family score.** Each ingredient becomes a percentile among the scored families (0–1). The family score is the weighted mean of the percentiles the family has. A family without an English abstract is scored on the other three.
-5. **Firm score.** The mean family score of the firm's recent families, relative to the average recent family of the sector: **100 = the average recent family**. It is then shrunk towards 100: `score = (n × raw + k × 100) / (n + k)`, with `n` the firm's recent families and `k = shrinkage`. This way, a firm with 2 lucky families cannot top the ranking.
+2. **Six ingredients per family** (next section). Each is computed **only from the data published up to the cutoff**.
+3. **Back-test and weights.** Every family first published in a year T from 2014 to 2020 is scored as if we stood at the end of T. Its outcomes over the next 5 years are then measured. The weights are learned on T ≤ 2017 and judged on T = 2018–2020 only (see below).
+4. **Family score.** Each ingredient becomes a percentile among the families scored together (0–1). The family score is the weighted mean of the percentiles the family has. A family without an English abstract is scored on the other ingredients.
+5. **Firm score** = 0.7 × quality + 0.3 × 100 × momentum.
+   - **Quality**: the mean family score of the firm's recent families (first published in the last 2 years). 100 = the average recent family. It is shrunk towards 100, `(n × raw + k × 100)/(n + k)` with `k = shrinkage`, so a firm with 2 lucky families cannot top the ranking.
+   - **Momentum**: the firm's recent filing rate against the rate expected from its own previous 4 years, grown at the sector's pace: `(r + 0.5)/(p × g + 0.5)`. Here `r` and `p` are families per year, and `g` is the sector's growth between the two windows. 1 means the firm keeps pace with the sector. 0 means **no recent family**: the firm has stopped filing in the sector. Newcomers are capped at 3.
+   - A firm with no recent family has no evidence on quality (100) and momentum 0, so its score is 70, below every active firm.
 6. **Who is scored.** The firms of Step 3, so both axes of the quadrant cover the same firms. A second table scores **every firm** with at least `min_recent_families` recent families. Firms outside the Step 3 shortlist with a high future score are candidate **Visionaries**: young or small firms that the present score cannot see (client question 3).
-7. **Robustness.** The shortlist ranking is recomputed without each ingredient and without shrinkage, then compared with ours (Spearman).
-8. **Back-test.** See below.
+7. **Robustness.** The shortlist ranking is recomputed under other choices and compared with ours (Spearman): without each ingredient, with equal weights, without momentum, with momentum weighted 0.5, and without shrinkage.
 
-## The four ingredients
+## The six ingredients
 
 | Ingredient | What it captures | How it is computed (per family) | Source |
 |---|---|---|---|
 | Originality | the invention draws on many fields | 1 − Σ s² over the CPC subclasses of the cited families, × N/(N−1) for N cited families. Each cited family weighs 1, split evenly over its subclasses. Y tags excluded. Fewer than `min_cited` cited families: missing | Trajtenberg, Henderson & Jaffe (1997); correction from Hall, Jaffe & Trajtenberg (2001) |
-| Recombination | the invention combines technologies in a new way | the number of pairs of its CPC groups that **no sector family with an earlier priority year** had. Families of the same year do not count as earlier. A family with one group: 0 | Fleming (2001); Verhoeven, Bakker & Veugelers (2016) |
+| Recombination | the invention combines technologies in a new way | the **share** of its pairs of CPC groups that no sector family with an earlier priority year had. Families of the same year do not count as earlier. A family with one group: 0 | Fleming (2001); Verhoeven, Bakker & Veugelers (2016) |
 | Hot subfield | the invention is filed where the sector is accelerating | per CPC group: log((n_recent + 1)/(n_before + 1)) over the last `hot_window` **complete** priority years vs the `hot_window` years before, minus the same growth for the whole sector. The family takes its hottest group | course construct (tutorial of 9 Nov) |
-| Text novelty | the abstract says something the sector has not said before | 1 − mean cosine similarity to the `text_top_k` most similar sector abstracts with priority in the `text_lookback` years before. TF-IDF is fitted on the abstracts known at the cutoff only | backward half of Kelly, Papanikolaou, Seru & Taddy (2021) |
+| Text novelty | the abstract says something the sector has not said before | 1 − mean cosine similarity to the `text_top_k` most similar sector abstracts with priority in the `text_lookback` years before. TF-IDF is fitted on the abstracts known at the cutoff | backward half of Kelly, Papanikolaou, Seru & Taddy (2021) |
+| Family size | the applicant pays to protect it in many markets | distinct national offices where the family is already published | Harhoff, Scherer & Vopel (2003) |
+| CPC groups | technological scope | number of CPC groups of the family | Lerner (1994) uses subclasses as a scope proxy |
 
-**Why not generality?** Generality (Trajtenberg et al., 1997) needs forward citations, which recent families do not have yet. The same goes for the forward half of Kelly et al. (similarity to later patents). Both information sources are used instead as **outcomes** of the back-test, which is where the future becomes observable.
+**Why the share of new pairs, not the count?** A family with 10 groups has 45 pairs and a family with 3 has 3, so the count of new pairs mostly measures scope. In the first run, the count correlated 0.27 with later citations, while the number of CPC groups alone correlated 0.32. The share isolates novelty, and scope gets its own ingredient.
 
-**Why percentiles?** The four ingredients have very different scales and distributions. Recombination is a count with many zeros; hot subfield is a log-ratio that can be negative. The ratio to the mean used in Step 3 does not work for them. Percentiles put all four on 0–1 and make the weights mean what they say.
+**Why family size and CPC groups as ingredients, when they are also baselines?** Both are known on the day of publication, and the kickoff allows us to "combine, improve or replace" the ingredients. The claim we test is that the **combination beats each single indicator of the literature**. The baselines stay in the back-test as single predictors for that comparison.
 
-## Back-test: does it work?
+**Why not generality?** Generality (Trajtenberg et al., 1997) needs forward citations, which recent families do not have yet. The same goes for the forward half of Kelly et al. (similarity to later patents). Both information sources serve instead as **outcomes** of the back-test.
 
-The kickoff asks to "freeze time at T, compute the score using only data available at T, measure what happened after T, compare with baselines".
+## Back-test and learned weights
 
-1. **Freeze at T** (`backtest_freeze_year`, 2015). The same function scores the families first published in T−1..T, using only the families published up to T. Hot subfields use the priority years complete at T (up to T − `completeness_lag`).
-2. **Outcomes over T+1..T+N** (`backtest_outcome_years`, 5):
-   - **forward citations**: distinct citing families published in T+1..T+N, divided by the mean of the same publication year (the two years have different exposure);
-   - **new offices**: national offices added to the family after T (the applicant decided the invention was worth more protection);
-   - **granted**: at least one national application granted.
-   - Per firm: **later families**, the firm's sector families with priority in T+1..T+N.
-3. **Baselines**, all known at T:
-   - **family size**: offices filed by T (Harhoff, Scherer & Vopel, 2003);
-   - **backward citations**: the number of cited families;
-   - **CPC groups**: the number of groups, a proxy for scope;
-   - per firm, **volume**: families published by T (Ernst, 1998).
-   - Each ingredient alone is also a baseline: it is the literature's indicator.
-4. **Statistics.** Spearman correlation of each predictor with each outcome, with a 95% bootstrap interval (`bootstrap` resamples of families). The **interval of the difference ours − baseline** tells whether we beat a baseline: if it lies entirely above 0, yes. **Top-10% lift** is the mean outcome of the 10% best-scored families divided by the mean outcome: "the families we would flag are cited X times more than average".
+1. **Each family scored at its own publication year.** For T = 2014 … 2020, the families first published in T are scored with the families published up to T only. Hot subfields use the priority years complete at T (up to T − `completeness_lag`).
+2. **Outcomes over T+1..T+5**, chosen to mirror the present score of Step 3:
+   - **forward citations**: distinct citing families published in T+1..T+5 (influence);
+   - **new offices**: offices where the family is published by T+5 but was not by T (globalization);
+   - **granted**: at least one national application granted (success).
+   - Per firm: its **later families** in the sector (T+1..T+5) and the mean forward citations of its families.
+3. **Within-year ranks.** Every predictor and outcome is turned into a percentile within its publication year before pooling. Without this, a year with more citations would look like signal.
+4. **Weights learned on T ≤ 2017 only.** The target is the mean of the three outcome percentiles. The weights come from non-negative least squares of that target on the six ingredient percentiles, then are normalised to sum to 1. An ingredient that does not help gets 0. A negative weight ("novel is bad") would be hard to defend to a client.
+5. **Judged on T = 2018–2020 only**, years the weights never saw. For each predictor (the future score, each ingredient, the baselines family size, CPC groups and backward citations, and at firm level volume) the script reports:
+   - the Spearman correlation with each outcome and its 95% bootstrap interval;
+   - the **interval of the difference ours − baseline**: entirely above 0 means we beat that baseline;
+   - the **top-10% lift**: the mean outcome of the 10% best-scored families ÷ the mean outcome.
+
+### What the first run showed (equal weights, single freeze year 2015)
+
+| Predictor | ρ with forward citations |
+|---|---|
+| Future score (equal weights) | 0.02 |
+| CPC groups (baseline) | 0.32 |
+| Recombination, count of new pairs | 0.27 |
+| Family size (baseline) | 0.24 |
+| Hot subfield | −0.17 |
+| Text novelty | −0.13 |
+
+179 families. Equal weights let two ingredients with negative signal cancel the useful ones, and one freeze year gave too few families to tell signal from noise. This run motivated the three changes: learned weights, the rolling back-test with held-out years, and the share instead of the count.
 
 ### Limits of the back-test (to state in the deck)
 
 - **CPC codes and the firm map are today's.** Classes get reclassified, and the firm map is built on current names. Both leak a little information from after T.
 - **Recombination is "new to the sector",** not new to all of PATSTAT. A pair may be common in other sectors.
-- **Citation coverage differs by office.** Most families are CN-only, and CN families carry fewer citations in PATSTAT, so originality is missing for many of them. Read the coverage line the script prints.
-- **Weights are equal, not fitted.** Fitting them on the back-test and reporting the same back-test would overfit. To fit them, fit at T = 2013 and test at T = 2015.
+- **Citation coverage differs by office.** Most families are CN-only, and CN families carry fewer citations in PATSTAT. Originality covered 29% of the recent families in the first run.
+- **"Granted" is today's status,** not the status at T+5. A family filed in 2020 has had less time to be granted. Within-year ranks remove most of this bias.
+- **The firm-level back-test is small:** a few dozen firm-years. Read its intervals before its point estimates.
+- **The momentum weight (0.3) is set by hand,** not learned: too few firm-years to fit it. The robustness table shows the ranking at 0 and 0.5.
 
 ## Configuration (`config/sector.yaml`, section `future_score`)
 
 | Variable | Value | What it does | Why this value |
 |---|---|---|---|
 | `publication_years` | 2 | recent families = first published in the last N years | kickoff: "the last 1–2 years of published applications" |
-| `data_cutoff` | null | last publication year of the data | null = the latest year in the data; check that it is a full year |
+| `data_cutoff` | null | last publication year of the data | null = the latest year in the data (2026 in the first run: 673 families, enough) |
 | `completeness_lag` | 3 | complete priority years = up to cutoff − lag | 2026 − 3 = 2023 = `years.last_complete` (18-month publication lag) |
 | `keep_ipr` | [PI] | inventions only | as in Step 3: no utility models, no designs |
-| `weights` | 0.25 each | weights of the ingredients | no ingredient preferred a priori; the back-test shows which ones carry signal |
-| `cpc_level` | group | CPC level of recombination and hot subfields | subclasses (H01M) are too coarse for new pairs in one sector; subgroups are too fine and noisy |
+| `weights` | learned | how the ingredients are combined | learned on held-out years; a fixed dict is possible for experiments |
+| `cpc_level` | group | CPC level of recombination, hot subfields and scope | subclasses (H01M) are too coarse for new pairs in one sector; subgroups are too fine and noisy |
 | `min_cited` | 2 | minimum cited families for originality | with one cited family originality is 0 by construction |
 | `hot_window` | 3 | years of each half of the growth comparison | smooths year-to-year noise |
 | `min_group_families` | 3 | minimum families of a group to call it hot | a group going from 0 to 1 family is not a trend |
 | `text_encoder` | tfidf | how abstracts become vectors | transparent and cheap (Kelly et al., 2021); the patent SBERT of tutorial 2 is a one-flag alternative |
 | `text_lookback`, `text_top_k` | 5, 5 | prior art window and number of neighbours | Kelly et al. use 5 years of prior art; k = 5 is robust to one near-duplicate |
-| `min_recent_families` | 3 | minimum recent families to be scored (all-firms table, back-test) | fewer is anecdote |
-| `shrinkage` | 3 | strength of the pull towards 100 | as much evidence as 3 average families |
-| `backtest_freeze_year` | 2015 | T of the back-test | leaves 5 complete years of outcomes before the 2025 citation data end |
+| `min_recent_families` | 3 | minimum recent families to be listed (all-firms table, firm back-test) | fewer is anecdote |
+| `shrinkage` | 3 | strength of the pull of quality towards 100 | as much evidence as 3 average families |
+| `momentum_weight` | 0.3 | share of momentum in the firm score | enough to put firms that stopped filing below active ones (70 vs ~100); quality stays the main part |
+| `momentum_past_years`, `momentum_cap` | 4, 3 | window of the firm's past rate; cap for newcomers | twice the recent window; without a cap, a newcomer with 0 past families would have infinite momentum |
+| `backtest_years` | [2014, 2020] | publication years T back-tested | 2020 + 5 = 2025, the last year of citation data; before 2014 the sector is too small |
+| `tune_last_year` | 2017 | weights learned on T ≤ 2017 | about half the back-test families to learn on, the later years to judge |
 | `backtest_outcome_years` | 5 | outcome window | same 5-year window as influence in Step 3 |
 | `bootstrap` | 500 | resamples for the intervals | stable 95% intervals in seconds |
 
@@ -82,15 +103,15 @@ The kickoff asks to "freeze time at T, compute the score using only data availab
 
 ```bash
 cd final
-python src/04_future_score.py                    # after Step 3 (reads present_scores.csv for the firm list)
-python src/04_future_score.py --encoder graziasveva93/sbert-adapt-ub   # text novelty with the patent SBERT
-python src/04_future_score.py --freeze-year 2013 # back-test at another T
 pytest tests/                                    # unit tests, including an end-to-end run on synthetic data
+python src/04_future_score.py                    # after Step 3 (reads present_scores.csv for the firm list)
+python src/04_future_score.py --weights equal    # the same without learned weights, for comparison
+python src/04_future_score.py --encoder graziasveva93/sbert-adapt-ub   # text novelty with the patent SBERT
 ```
 
 ## What goes in the deck
 
-- **One slide on the algorithm:** the four ingredients with one line each, and the formula of the firm score.
-- **One slide on the back-test:** the figure, plus one sentence on whether the future score beats the baselines and by how much (the difference interval, the top-10% lift).
+- **One slide on the algorithm:** the six ingredients with one line each, how the weights were learned, and the firm score formula.
+- **One slide on the back-test:** the figure (test years only), plus one sentence on whether the future score beats the best single baseline. Use the printed difference interval and the top-10% lift.
 - **The quadrant (Step 5):** the x-axis is `score` from `future_scores.csv`.
-- **In the appendix:** this file, the robustness table and the limits above.
+- **In the appendix:** this file, the learned weights (`future_scores_weights.csv`), the robustness table and the limits above.
