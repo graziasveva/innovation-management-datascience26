@@ -30,7 +30,7 @@ Result: 1,912 names become 1,491 firms.
 | ROBERT BOSCH | *罗伯特·博世有限公司*; *ROBERT BOSCH* | the Chinese name of Robert Bosch GmbH, as written in Bosch's own brochure *Bosch in China 2011–2012* ([PDF](https://kjc.seu.edu.cn/_upload/article/a6/15/fb4887a84546a850d67c75442af5/4eaecf58-b0e6-456a-bbdf-bbbc00202666.pdf)) |
 | GS YUASA | *株式会社ＧＳユアサ*; *GS YUASA*, *GS YUASA INTERNATIONAL* | the legal name of GS Yuasa International Ltd. in its Legal Entity Identifier record ([LEI 353800V9KZ28MPO9AX95](https://lei.bloomberg.com/leis/view/353800V9KZ28MPO9AX95)) |
 
-The remaining names written only in Chinese or Japanese have fewer families in the scoring window than the threshold (`min_families` = 5), so they cannot enter the ranking. The merges are written in `MANUAL_MERGES` in the code, and `firm_map.csv` records the source for each name moved.
+**Rule for manual merges:** only names of the same legal entity (a rename, or the same company written in another script), each with a source. Ownership (a subsidiary under its own name) is never merged by hand, because that needs an ownership database; those cases stay listed under Limitations. The remaining names written only in Chinese or Japanese have fewer families in the scoring window than the threshold (`min_families` = 5), so they cannot enter the ranking. In the Step 3 run, the merged companies keep exactly their previous values: the Chinese- and Japanese-name filings belong to the same patent families, so the merges remove duplicate firms without adding data. The merges are written in `MANUAL_MERGES` in the code, and `firm_map.csv` records the source for each name moved.
 
 ## Validation
 
