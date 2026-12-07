@@ -37,7 +37,7 @@ def test_same_key_and_variant():
 
 def test_shared_id_needs_name_agreement():
     f = firms_of(["GS YUASA", "GS YUASA INTERNATIONAL", "TOSHIBA CORPORATION", "DENSO CORPORATION"],
-                 doc_std_name_id=[1, 1, 2, 2])
+                 doc_std_name_id=[1, 1, 2, 2], doc_std_name=["GS YUASA CORP"] * 2 + ["TOSHIBA KK"] * 2)
     assert f["GS YUASA"] == f["GS YUASA INTERNATIONAL"]
     assert f["TOSHIBA CORPORATION"] != f["DENSO CORPORATION"]          # same id, unrelated names: not merged
 
@@ -45,9 +45,9 @@ def test_shared_id_needs_name_agreement():
 def test_missing_id_is_not_a_shared_id():
     """The export writes -1 when a name has no HAN / DOCDB id: two such names do not share an id."""
     names = ["GLOBAL ENERGY COMPANY", "GLOBAL ENERGY STORAGE COMPANY"]   # generic words: only step 3 can merge them
-    f = firms_of(names, han_id=[-1, -1], doc_std_name_id=[-1, -1])
+    f = firms_of(names, han_id=[-1, -1], han_name=["", ""], doc_std_name_id=[-1, -1], doc_std_name=["", ""])
     assert f[names[0]] != f[names[1]]
-    f = firms_of(names, han_id=[7, 7])
+    f = firms_of(names, han_id=[7, 7], han_name=["GLOBAL ENERGY CO"] * 2)
     assert f[names[0]] == f[names[1]]
 
 
@@ -86,6 +86,54 @@ def test_catl_city_prefix_is_merged():
 def test_no_merge_without_evidence_in_the_names():
     f = firms_of(["PANASONIC CORPORATION", "SANYO ELECTRIC COMPANY"])     # owned by Panasonic, but nothing shows it
     assert f["SANYO ELECTRIC COMPANY"] != f["PANASONIC CORPORATION"]
+
+
+def test_latin_letters_inside_a_cjk_name_are_not_a_name():
+    f = firms_of(["三星SDI株式会社", "SDI CORPORATION", "LG电子株式会社", "LG伊诺特有限公司", "ＴＤＫ株式会社", "TDK CORPORATION",
+                  "テンポラル・パワー・リミテッドＴＥＭＰＯＲＡＬ ＰＯＷＥＲ ＬＴＤ．", "TEMPORAL POWER"])
+    assert f["三星SDI株式会社"] != f["SDI CORPORATION"]                   # Samsung SDI, not the Italian SDI
+    assert f["LG电子株式会社"] != f["LG伊诺特有限公司"]                     # LG Electronics, LG Innotek
+    assert f["ＴＤＫ株式会社"] == f["TDK CORPORATION"]                    # only a legal form in CJK script
+    assert f["テンポラル・パワー・リミテッドＴＥＭＰＯＲＡＬ ＰＯＷＥＲ ＬＴＤ．"] == f["TEMPORAL POWER"]   # JP office: Latin name at the end
+
+
+def test_shared_id_whose_name_contradicts_is_not_evidence():
+    """HAN 7569 'SAMSUNG ELECT CO LTD' also holds SAMSUNG SDI: it confirms Samsung Electronics, not Samsung SDI
+    (Samsung SDI may still join the SAMSUNG group name in step 4, but not through the shared id)."""
+    df = pd.DataFrame({"psn_name": ["SAMSUNG CORPORATION", "SAMSUNG ELECTRONICS COMPANY", "SAMSUNG SDI COMPANY"],
+                       "han_id": [7569] * 3, "han_name": ["SAMSUNG ELECT CO LTD"] * 3})
+    m = build_map(df).set_index("psn_name")
+    assert m.firm["SAMSUNG CORPORATION"] == m.firm["SAMSUNG ELECTRONICS COMPANY"]
+    assert m.step["SAMSUNG SDI COMPANY"] != "3 shared id"
+
+
+def test_a_firm_with_a_joint_venture_name_stays_apart():
+    tmeic = ["TOSHIBA MITSUBISHI ELEC", "TOSHIBA MITSUBISHI-ELECTRIC INDUSTRIAL SYSTEM CORPORATION"]   # same DOCDB id
+    f = firms_of(["TOSHIBA CORPORATION", "MITSUBISHI ELECTRIC CORPORATION", *tmeic,
+                  "STATE GRID CORPORATION OF CHINA", "STATE GRID JIANGSU ELECTRIC POWER COMPANY", "ELECTRIC POWERKEEPER GROUP COMPANY",
+                  "THE AEROSPACE CORPORATION", "SHANGHAI AEROSPACE POWER TECHNOLOGY COMPANY"],
+                 doc_std_name_id=[1, 2, 3, 3, 4, 5, 6, 7, 8],
+                 doc_std_name=["", "", "TOSHIBA MITSUBISHI ELEC", "TOSHIBA MITSUBISHI ELEC", "", "", "", "", ""])
+    assert f[tmeic[0]] == f[tmeic[1]] and f[tmeic[0]] not in ("TOSHIBA", "MITSUBISHI ELECTRIC")
+    assert f["STATE GRID JIANGSU ELECTRIC POWER COMPANY"] == "STATE GRID"          # POWER is not POWERKEEPER
+    assert f["SHANGHAI AEROSPACE POWER TECHNOLOGY COMPANY"] != f["THE AEROSPACE CORPORATION"]   # AEROSPACE is generic
+
+
+def test_renames_and_spin_offs_stay_separate():
+    """Only the names are evidence: a rename or a spin-off is not visible in them, so it is not merged."""
+    f = firms_of(["LSIS COMPANY", "LS ELECTRIC COMPANY", "LG CHEM", "LG ENERGY SOLUTION"])
+    assert f["LSIS COMPANY"] != f["LS ELECTRIC COMPANY"]
+    assert f["LG CHEM"] != f["LG ENERGY SOLUTION"]
+
+
+def test_brackets_and_accents_are_cleaned():
+    """PATSTAT writes some names as 'ABBREVIATION (FULL NAME)', or adds a city in brackets; accents are dropped."""
+    f = firms_of(["IHI CORPORATION", "IHI (ISHIKAWAJIMA-HARIMA HEAVY INDUSTRIES)",
+                  "GOODWE (JIANGSU) POWER SUPPLY TECHNOLOGY", "GOODWE POWER SUPPLY TECHNOLOGY",
+                  "ČESKA ENERGETICKO-AUDITORSKA SPOLEČNOST", "CESKA ENERGETICKO AUDITORSKA SPOLECNOST"])
+    assert f["IHI (ISHIKAWAJIMA-HARIMA HEAVY INDUSTRIES)"] == f["IHI CORPORATION"] == "IHI"
+    assert f["GOODWE (JIANGSU) POWER SUPPLY TECHNOLOGY"] == f["GOODWE POWER SUPPLY TECHNOLOGY"]
+    assert f["ČESKA ENERGETICKO-AUDITORSKA SPOLEČNOST"] == f["CESKA ENERGETICKO AUDITORSKA SPOLECNOST"]
 
 
 def test_deterministic():

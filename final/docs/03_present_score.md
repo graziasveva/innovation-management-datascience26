@@ -107,7 +107,9 @@ The run prints the Spearman correlation of each with our ranking.
 
 - **Relative scores.** The score is relative to the scored set: adding or removing a firm moves everyone's baseline of 100.
 - **Success across offices.** Success at all offices mixes the grant practices of different offices. EP alone would be one standard, but it covers only 5 % of this sector.
-- **Firm map.** The firm map sees only names, apart from three sourced manual merges of the same legal entity. Subsidiaries whose names do not show their owner are scored as separate firms: NARI (State Grid, 7th), Sanyo Electric (Panasonic, 13th), Xuji (China Electrical Equipment Group, 11th), Guizhou Power Grid (China Southern Power Grid, 12th) (`docs/harmonize_firms.md`).
+- **Firm map.** The firm map sees only names; it has no manual merges.
+  - The manual merges of runs 2–3 (LS ELECTRIC, Bosch, GS Yuasa) were removed for dataset V6. A rename or a name written only in Chinese or Japanese now stays a separate firm, e.g. LSIS and LS ELECTRIC.
+  - Subsidiaries whose names do not show their owner are scored as separate firms: NARI (State Grid, 7th), Sanyo Electric (Panasonic, 13th), Xuji (China Electrical Equipment Group, 11th), Guizhou Power Grid (China Southern Power Grid, 12th) (`docs/harmonize_firms.md`).
 - **Thin portfolios.** The leader, Samsung SDI, rests on 12 families, and several scored firms on 6–9. Their rates (`success_n_apps`: 6–40 decisions) are less stable than those of the largest firms.
 - **Recent families.** Families first published after 2020 have no complete citation window. They count for volume, success and globalization, but not for influence.
 
