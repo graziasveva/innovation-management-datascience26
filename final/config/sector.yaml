@@ -10,7 +10,8 @@ patstat:
   env: PROD            # PATSTAT database on TIP: TEST is small and fast (to develop), PROD is complete (final numbers)
   chunk: 5000          # ids per IN (...) query: keeps every query small enough for TIP
 
-families_csv: data/families.csv   # Step 0 output, read by every later step; one required column: docdb_family_id
+families_csv: data/dataset_V6.csv   # Step 0 output, read by every later step; one required column: docdb_family_id
+                                    # (V6: one row per family, 28,388 families; data/families.csv = the earlier v4 list)
 
 years:                       # (not used yet: Step 1)
   first: 2000                # first priority year described

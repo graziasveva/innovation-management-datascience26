@@ -14,8 +14,10 @@ deterministic, and every merge records its evidence in firm_map.csv.
                     also contains another firm's group name is a possible joint venture and is left apart.
     5. manual       MANUAL_MERGES: the one case the names cannot show that we checked by hand (see the .md)
 
-Input   outputs/tables/firm_names.csv (export_firm_names.py) · ../tutorial_1/PATSTAT_500_label_datav4.csv (gold standard)
-Output  outputs/tables/firm_map.csv (one row per psn_name) · outputs/tables/firm_list.csv (one row per firm)
+Input   outputs/tables/firm_names.csv and firm_name_families.csv (export_firm_names.py, on TIP, from the Step 0 family list
+        in config `families_csv`) · ../tutorial_1/PATSTAT_500_label_datav4.csv (gold standard)
+Output  outputs/tables/firm_map.csv (one row per psn_name) · outputs/tables/firm_list.csv (one row per firm; families are
+        distinct families, so a family filed under two names of one firm counts once)
 Used by 03_present_score.py through firm_of().    Run from final/:  python src/harmonize_firms.py
 """
 from __future__ import annotations
@@ -29,8 +31,11 @@ from pathlib import Path
 import pandas as pd
 from cleanco import basename                      # tutorial 1, method B (pip install cleanco)
 
+from common import load_config
+
 ROOT = Path(__file__).resolve().parents[1]        # final/
 NAMES_CSV = ROOT / "outputs/tables/firm_names.csv"
+LINKS_CSV = ROOT / "outputs/tables/firm_name_families.csv"
 GOLD_CSV = ROOT.parent / "tutorial_1/PATSTAT_500_label_datav4.csv"
 OUT = ROOT / "outputs/tables"
 
@@ -129,6 +134,9 @@ def build_map(names: pd.DataFrame) -> pd.DataFrame:
     """One row per psn_name: firm, step, evidence. `names` needs psn_name; families, han_id, han_name and
     doc_std_name_id are used when present."""
     names = names.assign(families=names.get("families", 1))
+    for col in ("han_id", "doc_std_name_id"):                # the export writes -1 for "no id": not a shared id
+        if col in names:
+            names[col] = names[col].where(names[col] >= 0)
     fam = names.groupby("psn_name").families.sum()
     psn = sorted(fam.index)
     key = {n: name_key(n) for n in psn}
@@ -175,7 +183,7 @@ def build_map(names: pd.DataFrame) -> pd.DataFrame:
     # 4 · group name of another firm in the data (its psn_name, or its han_name when the HAN id is its alone)
     aliases = {n: {key[n]} for n in psn}
     if "han_name" in names:
-        alone = names.groupby("han_id").psn_name.transform("nunique") == 1
+        alone = names.groupby("han_id").psn_name.transform("nunique") == 1       # rows without a HAN id: False
         for n, h in names.loc[alone, ["psn_name", "han_name"]].dropna().itertuples(index=False):
             aliases[n].add(name_key(h))
     groups = {}                                            # group name -> the firm it comes from
@@ -266,15 +274,31 @@ def evaluate_on_gold(path=GOLD_CSV) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- main
+def count_families(links: pd.DataFrame, by: str, window) -> pd.DataFrame:
+    """Distinct families per psn_name or firm: in all years and in the scoring window."""
+    lo, hi = window
+    in_window = links[links.priority_year.between(lo, hi)]
+    return pd.DataFrame({"families": links.groupby(by).docdb_family_id.nunique(),
+                         "families_in_window": in_window.groupby(by).docdb_family_id.nunique()}).fillna(0).astype(int)
+
+
 def main():
     names = pd.read_csv(NAMES_CSV)
     fmap = build_map(names)
-    fmap["families_in_window"] = fmap.psn_name.map(names.groupby("psn_name").families_in_window.sum())
+    if LINKS_CSV.exists():                  # distinct families: a family filed under two names of a firm counts once
+        links = pd.read_csv(LINKS_CSV)
+        links["firm"] = links.psn_name.map(fmap.set_index("psn_name").firm)
+        window = load_config()["present_score"]["window"]
+        fmap = fmap.drop(columns="families").join(count_families(links, "psn_name", window), on="psn_name")
+        per_firm = count_families(links, "firm", window)
+    else:                                   # older export without links: sums over the names
+        print(f"No {LINKS_CSV.name}: family counts are sums over names (a co-owned family counts more than once)")
+        fmap["families_in_window"] = fmap.psn_name.map(names.groupby("psn_name").families_in_window.sum())
+        per_firm = fmap.groupby("firm")[["families", "families_in_window"]].sum()
     fmap = fmap.sort_values(["firm", "families"], ascending=[True, False])
-    flist = (fmap.groupby("firm").agg(n_names=("psn_name", "size"), families=("families", "sum"),
-                                      families_in_window=("families_in_window", "sum"),
-                                      names=("psn_name", lambda s: " | ".join(s.head(8))))
-             .sort_values("families", ascending=False).reset_index())
+    flist = (fmap.groupby("firm").agg(n_names=("psn_name", "size"), names=("psn_name", lambda s: " | ".join(s.head(8))))
+             .join(per_firm).sort_values("families", ascending=False).reset_index()
+             [["firm", "n_names", "families", "families_in_window", "names"]])
     OUT.mkdir(parents=True, exist_ok=True)
     fmap.to_csv(OUT / "firm_map.csv", index=False)
     flist.to_csv(OUT / "firm_list.csv", index=False)

@@ -42,6 +42,24 @@ def test_shared_id_needs_name_agreement():
     assert f["TOSHIBA CORPORATION"] != f["DENSO CORPORATION"]          # same id, unrelated names: not merged
 
 
+def test_missing_id_is_not_a_shared_id():
+    """The export writes -1 when a name has no HAN / DOCDB id: two such names do not share an id."""
+    names = ["GLOBAL ENERGY COMPANY", "GLOBAL ENERGY STORAGE COMPANY"]   # generic words: only step 3 can merge them
+    f = firms_of(names, han_id=[-1, -1], doc_std_name_id=[-1, -1])
+    assert f[names[0]] != f[names[1]]
+    f = firms_of(names, han_id=[7, 7])
+    assert f[names[0]] == f[names[1]]
+
+
+def test_co_owned_family_counts_once_per_firm():
+    """A family filed under two names of one firm is one family of that firm (firm_list.csv)."""
+    from harmonize_firms import count_families
+    links = pd.DataFrame({"docdb_family_id": [1, 1, 2, 3], "priority_year": [2012, 2012, 2021, 2015],
+                          "firm": ["STATE GRID", "STATE GRID", "STATE GRID", "HITACHI"]})
+    c = count_families(links, "firm", (2010, 2019))
+    assert c.loc["STATE GRID"].tolist() == [2, 1] and c.loc["HITACHI"].tolist() == [1, 1]
+
+
 def test_group_name_positions_and_joint_ventures():
     f = firms_of(["STATE GRID CORPORATION OF CHINA", "STATE GRID JIANGSU ELECTRIC POWER COMPANY",
                   "NANJING POWER SUPPLY BRANCH OF STATE GRID JIANGSU ELECTRIC POWER COMPANY",
